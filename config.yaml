@@ -311,6 +311,35 @@ scheduled_jobs:
       minute: 10
     business_day_only: false
 
+  # 노션 「짓다 운영 캘린더」: 리드 파이프라인을 따라가며 자체 해커톤도 직접 입력한다.
+  # 캘린더 DB는 이 작업이 처음 돌 때 만든다.
+  - name: sync_hackathon_calendar
+    module: scripts.sync_hackathon_calendar
+    function: main
+    cron:
+      minute: "5,25,45"
+    business_day_only: false
+
+  # 금요일에 다음 주 계획을 올린다.
+  - name: post_hackathon_weekly_plan
+    module: scripts.notify_hackathon_schedule
+    function: post_weekly_plan
+    cron:
+      hour: 9
+      minute: 30
+      day_of_week: fri
+    business_day_only: false
+
+  # 월요일 행사는 일요일 아침에 알려야 하므로 전날 알림은 주말에도 돈다.
+
+  - name: post_hackathon_tomorrow_reminder
+    module: scripts.notify_hackathon_schedule
+    function: post_tomorrow_reminder
+    cron:
+      hour: 10
+      minute: 0
+    business_day_only: false
+
 # 나라장터(G2B) 교육 외주 입찰공고 수집·평가
 # - DATA_GO_KR_BID_KEY 환경변수 필요 (입찰공고정보서비스 활용신청 후 발급, 클러스터 시크릿)
 # - 역량·자격·소스는 knowledge/edu_bid/*.yaml, 트랙별 전략·점수정책은 tracks/<key>.yaml 에서 관리
