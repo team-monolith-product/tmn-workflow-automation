@@ -9,7 +9,8 @@
 「시간 포함」으로 넣은 시작·종료 시각이다. 리드의 일정에 시각이 없고 진행시간 텍스트가
 「9~5시」처럼 시작·종료 시각을 담고 있으면 동기화할 때 새 표의 일정에 시각을 채운다.
 시각을 읽을 수 없는 텍스트(「1일(6H)」 등)는 시간 텍스트로 보조 표시한다.
-모든 DB 조회는 동작한 날짜(포함) 이후의 일정만 서버에서 걸러 가져온다.
+DB 조회는 동작한 날짜(포함) 이후의 일정만 서버에서 걸러 가져온다. 예외는 하나로, 오늘 이후
+범위에 행이 없는 리드 행사는 연기된 것일 수 있어 그 출처 ID의 행만 찾아본다.
 """
 
 import os
@@ -530,6 +531,24 @@ def _from_date_filter(property_name: str, since: date) -> dict:
     return {"property": property_name, "date": {"on_or_after": since.isoformat()}}
 
 
+def _find_row_by_source(
+    notion: NotionClient, calendar_id: str, source_id: str
+) -> HackathonEvent | None:
+    """날짜와 상관없이 그 리드에서 온 행을 찾는다. 여러 개면 가장 먼저 만든 행."""
+    pages = _iter_pages(
+        notion,
+        calendar_id,
+        filter={
+            "and": [
+                {"property": CALENDAR_KIND, "select": {"equals": KIND_LEAD}},
+                {"property": CALENDAR_SOURCE_ID, "rich_text": {"equals": source_id}},
+            ]
+        },
+    )
+    rows = (parse_event(page, CALENDAR_PROPERTIES) for page in pages)
+    return min(rows, key=lambda row: row.created_time or "", default=None)
+
+
 def sync_leads_to_calendar(
     notion: NotionClient, today: date | None = None
 ) -> dict[str, int]:
@@ -537,7 +556,9 @@ def sync_leads_to_calendar(
 
     리드 쪽 행사 운영 캘린더처럼 확정 일정이 있고 무산·보류가 아닌 리드만 옮기며,
     해커톤명은 리드 카드 제목(기관명) 그대로 쓴다. 리드 DB와 캘린더 DB 모두 today
-    이후 일정만 서버에서 걸러 읽고, 지난 행사는 읽지도 건드리지도 않는다.
+    이후 일정만 서버에서 걸러 읽고, 지난 행사는 읽지도 건드리지도 않는다. 다만 범위 안에
+    행이 없는 행사는 출처 ID로 그 행만 찾아, 지난 날짜에서 연기됐다면 새 줄을 만들지
+    않고 예전 행의 일정을 고친다.
     리드 DB는 읽기만 하며 구분=자체 행과 출처 ID가 없는 행은 건드리지 않는다.
     사람이 리드 행을 복제해 출처 ID가 겹치면 가장 먼저 만든 행만 동기화하고
     나머지는 건드리지 않는다.
@@ -590,6 +611,8 @@ def sync_leads_to_calendar(
                 notion.pages.update(page_id=current.page_id, in_trash=True)
                 counts["removed"] += 1
             continue
+        if current is None:
+            current = _find_row_by_source(notion, calendar_id, lead.page_id)
         mirrored = fill_times_from_note(
             replace(lead, title=lead.display_name, source_id=lead.page_id)
         )

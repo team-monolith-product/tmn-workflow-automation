@@ -204,12 +204,27 @@ class TestTimeZone:
 
 
 class SyncHarness:
-    def run_sync(self, leads, calendar_rows, today=TODAY):
+    def run_sync(self, leads, calendar_rows, today=TODAY, past_rows=()):
         notion = MagicMock()
-        responses = {"lead-ds": leads, "cal-ds": calendar_rows}
 
         def query(**kwargs):
-            return {"results": responses[kwargs["data_source_id"]], "has_more": False}
+            if kwargs["data_source_id"] == "lead-ds":
+                return {"results": leads, "has_more": False}
+            source_ids = [
+                clause["rich_text"]["equals"]
+                for clause in kwargs["filter"]["and"]
+                if "rich_text" in clause
+            ]
+            if not source_ids:
+                return {"results": calendar_rows, "has_more": False}
+            matches = [
+                row
+                for row in [*calendar_rows, *past_rows]
+                if row["properties"]["출처 ID"]["rich_text"]
+                and row["properties"]["출처 ID"]["rich_text"][0]["plain_text"]
+                == source_ids[0]
+            ]
+            return {"results": matches, "has_more": False}
 
         notion.data_sources.query.side_effect = query
         with (
@@ -218,6 +233,14 @@ class SyncHarness:
         ):
             counts = sync_leads_to_calendar(notion, today)
         return notion, counts
+
+
+def source_lookups(notion):
+    return [
+        call.kwargs["filter"]
+        for call in notion.data_sources.query.call_args_list
+        if "출처 ID" in str(call.kwargs["filter"])
+    ]
 
 
 class TestSync(SyncHarness):
@@ -498,6 +521,57 @@ class TestFetchByKstDate:
         assert len(self.fetch(rows)) == 4
 
 
+class TestPostponedEvent(SyncHarness):
+    def old_row(self, **kwargs):
+        kwargs.setdefault("start", "2026-12-01")
+        kwargs.setdefault("page_id", "old")
+        return make_calendar_page(**kwargs)
+
+    def test_postponed_event_updates_the_old_row_instead_of_adding(self):
+        notion, counts = self.run_sync(
+            [make_lead_page(start="2026-12-20")], [], past_rows=[self.old_row()]
+        )
+        assert counts == {"created": 0, "updated": 1, "unchanged": 0, "removed": 0}
+        notion.pages.create.assert_not_called()
+        update = notion.pages.update.call_args.kwargs
+        assert update["page_id"] == "old"
+        assert update["properties"]["일정"]["date"]["start"] == "2026-12-20"
+
+    def test_oldest_row_is_reused_when_there_are_several(self):
+        rows = [
+            created(self.old_row(page_id="newer"), "2026-11-02T00:00:00.000Z"),
+            created(self.old_row(page_id="first"), "2026-11-01T00:00:00.000Z"),
+        ]
+        notion, _ = self.run_sync(
+            [make_lead_page(start="2026-12-20")], [], past_rows=rows
+        )
+        assert notion.pages.update.call_args.kwargs["page_id"] == "first"
+
+    def test_lookup_asks_for_that_lead_only(self):
+        notion, _ = self.run_sync([make_lead_page(page_id="lead-9")], [])
+        assert source_lookups(notion) == [
+            {
+                "and": [
+                    {"property": "구분", "select": {"equals": "리드"}},
+                    {"property": "출처 ID", "rich_text": {"equals": "lead-9"}},
+                ]
+            }
+        ]
+        notion.pages.create.assert_called_once()
+
+    def test_no_lookup_when_the_row_is_already_in_range(self):
+        notion, _ = self.run_sync([make_lead_page()], [make_calendar_page()])
+        assert source_lookups(notion) == []
+
+    def test_no_lookup_for_lost_or_finished_leads(self):
+        leads = [
+            make_lead_page(status="무산", page_id="a"),
+            make_lead_page(start="2026-12-01", end="2026-12-02", page_id="b"),
+        ]
+        notion, _ = self.run_sync(leads, [])
+        assert source_lookups(notion) == []
+
+
 class TestQueriesAreBoundedFromToday(SyncHarness):
     def test_sync_queries_only_from_today_inclusive(self):
         notion, _ = self.run_sync([], [], today=date(2026, 12, 10))
@@ -514,10 +588,11 @@ class TestQueriesAreBoundedFromToday(SyncHarness):
         assert {"property": "일정", "date": on_or_after} in calendar_filter
         assert {"property": "구분", "select": {"equals": "리드"}} in calendar_filter
 
-    def test_every_query_carries_a_lower_bound(self):
-        notion, _ = self.run_sync([make_lead_page()], [make_calendar_page()])
+    def test_only_source_lookups_have_no_date_bound(self):
+        notion, _ = self.run_sync([make_lead_page(page_id="new")], [])
         for call in notion.data_sources.query.call_args_list:
-            assert "on_or_after" in str(call.kwargs["filter"])
+            filter_text = str(call.kwargs["filter"])
+            assert "on_or_after" in filter_text or "출처 ID" in filter_text
 
     def test_unfiltered_query_is_impossible(self):
         notion = MagicMock()
