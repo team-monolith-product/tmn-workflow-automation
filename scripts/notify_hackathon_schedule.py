@@ -10,7 +10,7 @@
 """
 
 import os
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from slack_sdk import WebClient
@@ -29,7 +29,14 @@ CHANNEL_ID = os.environ.get("HACKATHON_SCHEDULE_CHANNEL_ID", "C0CNSN4QBAQ")
 
 
 def fmt_date(d: date) -> str:
-    """5월 3일(금) 형식으로 바꾼다."""
+    """5월 3일(금) 형식으로 바꾼다.
+
+    Args:
+        d: 날짜
+
+    Returns:
+        str: 형식화한 날짜
+    """
     return f"{d.month}월 {d.day}일({WEEKDAYS[d.weekday()]})"
 
 
@@ -38,6 +45,12 @@ def fmt_when(event: HackathonEvent) -> str:
 
     시각이 있으면 「12월 2일(수) 10:00 ~ 12월 3일(목) 17:00」, 하루면
     「12월 2일(수) 10:00~17:00」이다. 시각도 텍스트도 없으면 「시간 미정」을 붙인다.
+
+    Args:
+        event: 행사
+
+    Returns:
+        str: 일정 문구
     """
     start, end = event.start, event.end
     start_at, end_at = event.start_time, event.end_time
@@ -47,31 +60,66 @@ def fmt_when(event: HackathonEvent) -> str:
         )
         return f"{day} {event.duration or '시간 ' + UNDECIDED}"
     if start == end:
-        times = f"{start_at:%H:%M}" if start_at else ""
+        if start_at is None:
+            return f"{fmt_date(start)} {end_at:%H:%M} 종료"
+        times = f"{start_at:%H:%M}"
         if end_at:
             times = f"{times}~{end_at:%H:%M}"
-        return f"{fmt_date(start)} {times}".rstrip()
+        return f"{fmt_date(start)} {times}"
     left = fmt_date(start) + (f" {start_at:%H:%M}" if start_at else "")
     right = fmt_date(end) + (f" {end_at:%H:%M}" if end_at else "")
     return f"{left} ~ {right}"
 
 
 def next_week_start(today: date) -> date:
-    """today 다음에 오는 월요일. 월요일이면 7일 뒤."""
+    """today 다음에 오는 월요일. 월요일이면 7일 뒤.
+
+    Args:
+        today: 기준일
+
+    Returns:
+        date: 다음 주 월요일
+    """
     return today + timedelta(days=7 - today.weekday())
+
+
+def _sort_key(event: HackathonEvent) -> tuple:
+    return (event.start, event.start_time or time.min, event.display_name)
 
 
 def events_overlapping(
     events: list[HackathonEvent], window_start: date, window_end: date
 ) -> list[HackathonEvent]:
-    """기간이 [window_start, window_end]와 겹치는 행사를 시작일순으로 돌려준다."""
+    """기간이 [window_start, window_end]와 겹치는 행사를 시작일순으로 돌려준다.
+
+    Args:
+        events: 행사 목록
+        window_start: 기간 시작
+        window_end: 기간 끝
+
+    Returns:
+        list[HackathonEvent]: 정렬한 행사
+    """
     hits = [e for e in events if e.start <= window_end and e.end >= window_start]
-    return sorted(hits, key=lambda e: (e.start, e.display_name))
+    return sorted(hits, key=_sort_key)
 
 
 def events_starting_on(events: list[HackathonEvent], day: date) -> list[HackathonEvent]:
-    """day에 시작하는 행사를 돌려준다."""
-    return sorted((e for e in events if e.start == day), key=lambda e: e.display_name)
+    """day에 시작하는 행사를 돌려준다.
+
+    Args:
+        events: 행사 목록
+        day: 시작일
+
+    Returns:
+        list[HackathonEvent]: 정렬한 행사
+    """
+    return sorted((e for e in events if e.start == day), key=_sort_key)
+
+
+def _escape(text: str) -> str:
+    """슬랙 mrkdwn에서 링크·태그로 해석되는 문자를 바꾼다."""
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
 def _event_block(event: HackathonEvent) -> str:
@@ -79,14 +127,22 @@ def _event_block(event: HackathonEvent) -> str:
     size = f"{event.size}명" if event.size is not None else UNDECIDED
     facts = []
     if event.client and event.client != event.display_name:
-        facts.append(f"🏢 {event.client}")
+        facts.append(f"🏢 {_escape(event.client)}")
     facts.append(f"👥 {size}")
-    facts.append(f"⏰ {fmt_when(event)}")
-    return f"• *<{event.url}|{event.display_name}>*\n    {' · '.join(facts)}"
+    facts.append(f"⏰ {_escape(fmt_when(event))}")
+    return f"• *<{event.url}|{_escape(event.display_name)}>*\n    {' · '.join(facts)}"
 
 
 def format_weekly_plan(events: list[HackathonEvent], week_start: date) -> str:
-    """다음 주 운영 계획 메시지를 만든다."""
+    """다음 주 운영 계획 메시지를 만든다.
+
+    Args:
+        events: 다음 주 행사
+        week_start: 다음 주 월요일
+
+    Returns:
+        str: 슬랙 메시지
+    """
     week_end = week_start + timedelta(days=6)
     header = (
         f":calendar: *다음 주 해커톤 운영 계획* "
@@ -98,7 +154,15 @@ def format_weekly_plan(events: list[HackathonEvent], week_start: date) -> str:
 
 
 def format_tomorrow_reminder(events: list[HackathonEvent], tomorrow: date) -> str:
-    """전날 확인 알림 메시지를 만든다."""
+    """전날 확인 알림 메시지를 만든다.
+
+    Args:
+        events: 내일 행사
+        tomorrow: 내일 날짜
+
+    Returns:
+        str: 슬랙 메시지
+    """
     header = (
         f":bell: *내일({fmt_date(tomorrow)}) 해커톤이 시작합니다.* "
         "준비 상태와 진행 여부를 확인해 주세요."

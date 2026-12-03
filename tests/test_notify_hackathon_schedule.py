@@ -144,6 +144,30 @@ class TestWhen:
         assert text == "12월 2일(수) 10:00 ~ 12월 3일(목)"
 
 
+class TestReviewFixes:
+    def test_slack_control_characters_are_escaped(self):
+        text = mod.format_weekly_plan(
+            [event(title="AI > 코딩 & <해커톤>", client="A&B")], date(2026, 12, 7)
+        )
+        assert "AI &gt; 코딩 &amp; &lt;해커톤&gt;>*" in text
+        assert "🏢 A&amp;B" in text
+
+    def test_same_day_events_are_ordered_by_start_time(self):
+        late = event(title="가", start="2026-12-07T14:00:00.000+09:00")
+        early = event(title="나", start="2026-12-07T10:00:00.000+09:00")
+        day = date(2026, 12, 7)
+        assert [e.title for e in mod.events_starting_on([late, early], day)] == [
+            "나",
+            "가",
+        ]
+        hits = mod.events_overlapping([late, early], day, day)
+        assert [e.title for e in hits] == ["나", "가"]
+
+    def test_end_time_only_reads_as_an_end(self):
+        e = event(start="2026-12-02", end="2026-12-02T17:00:00.000+09:00")
+        assert mod.fmt_when(e) == "12월 2일(수) 17:00 종료"
+
+
 class TestFilledTimesShowInSlack:
     def test_synced_note_time_reads_as_clock_times(self):
         e = event(

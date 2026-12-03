@@ -90,26 +90,31 @@ class HackathonEvent:
     @property
     def start(self) -> date | None:
         """KST 기준 시작일"""
-        return _to_kst_date(self.date_raw["start"]) if self.date_raw else None
+        if not self.date_raw:
+            return None
+        return _to_kst_date(self.date_raw["start"], self.date_raw.get("time_zone"))
 
     @property
     def end(self) -> date | None:
         """KST 기준 종료일. 종료가 없으면 시작일"""
         if not self.date_raw:
             return None
-        return _to_kst_date(self.date_raw["end"] or self.date_raw["start"])
+        value = self.date_raw["end"] or self.date_raw["start"]
+        return _to_kst_date(value, self.date_raw.get("time_zone"))
 
     @property
     def start_time(self) -> time | None:
         """KST 기준 시작 시각. 일정에 시간을 넣지 않았으면 None"""
-        return _to_kst_time(self.date_raw["start"]) if self.date_raw else None
+        if not self.date_raw:
+            return None
+        return _to_kst_time(self.date_raw["start"], self.date_raw.get("time_zone"))
 
     @property
     def end_time(self) -> time | None:
         """KST 기준 종료 시각. 종료가 없거나 시간을 넣지 않았으면 None"""
         if not self.date_raw or not self.date_raw["end"]:
             return None
-        return _to_kst_time(self.date_raw["end"])
+        return _to_kst_time(self.date_raw["end"], self.date_raw.get("time_zone"))
 
     def signature(self) -> tuple:
         """동기화에서 바뀌었는지 비교하는 값"""
@@ -118,8 +123,12 @@ class HackathonEvent:
             self.client,
             (
                 (
-                    _normalize_when(self.date_raw["start"]),
-                    _normalize_when(self.date_raw["end"]),
+                    _normalize_when(
+                        self.date_raw["start"], self.date_raw.get("time_zone")
+                    ),
+                    _normalize_when(
+                        self.date_raw["end"], self.date_raw.get("time_zone")
+                    ),
                 )
                 if self.date_raw
                 else None
@@ -130,34 +139,38 @@ class HackathonEvent:
         )
 
 
-def _to_kst_date(value: str) -> date:
+def _to_kst(value: str, time_zone: str | None) -> datetime:
+    """시각이 있는 노션 날짜 문자열을 KST의 naive datetime으로 바꾼다.
+
+    오프셋이 없으면 time_zone의 시각으로, time_zone도 없으면 KST 시각으로 본다.
+    """
+    parsed = datetime.fromisoformat(value)
+    if parsed.tzinfo is None:
+        if not time_zone:
+            return parsed
+        parsed = parsed.replace(tzinfo=ZoneInfo(time_zone))
+    return parsed.astimezone(KST).replace(tzinfo=None)
+
+
+def _to_kst_date(value: str, time_zone: str | None) -> date:
     """노션 날짜 문자열(날짜 또는 시각 포함)을 KST 날짜로 바꾼다."""
     if "T" not in value:
         return date.fromisoformat(value)
-    parsed = datetime.fromisoformat(value)
-    if parsed.tzinfo is None:
-        return parsed.date()
-    return parsed.astimezone(KST).date()
+    return _to_kst(value, time_zone).date()
 
 
-def _normalize_when(value: str | None) -> str | None:
+def _normalize_when(value: str | None, time_zone: str | None) -> str | None:
     """같은 시각이 표기만 달라도 같게 비교하도록 KST 기준 문자열로 맞춘다."""
     if value is None or "T" not in value:
         return value
-    parsed = datetime.fromisoformat(value)
-    if parsed.tzinfo is not None:
-        parsed = parsed.astimezone(KST).replace(tzinfo=None)
-    return parsed.isoformat(timespec="minutes")
+    return _to_kst(value, time_zone).isoformat(timespec="minutes")
 
 
-def _to_kst_time(value: str) -> time | None:
+def _to_kst_time(value: str, time_zone: str | None) -> time | None:
     """노션 날짜 문자열의 KST 시각. 시간을 넣지 않은 날짜면 None."""
     if "T" not in value:
         return None
-    parsed = datetime.fromisoformat(value)
-    if parsed.tzinfo is None:
-        return parsed.time()
-    return parsed.astimezone(KST).time()
+    return _to_kst(value, time_zone).time()
 
 
 def _plain_text(prop: dict) -> str | None:
@@ -203,6 +216,12 @@ def parse_time_range(text: str | None) -> tuple[time, time] | None:
 
     시작 시각을 확신할 수 없으면 None이다. 「1일(6H)」「1박 2일」처럼 길이만 있는 텍스트,
     오전·오후 표시 없이 6시 이전에 시작하는 「3~5시」는 읽지 않는다.
+
+    Args:
+        text: 진행시간 텍스트
+
+    Returns:
+        tuple[time, time] | None: 시작·종료 시각. 읽을 수 없으면 None
     """
     if not text:
         return None
@@ -211,8 +230,8 @@ def parse_time_range(text: str | None) -> tuple[time, time] | None:
         sh, sm, eh, em = (int(g) for g in match.groups())
         return _valid_range(sh, sm, eh, em)
     match = re.search(
-        rf"(오전|오후)?\s*(\d{{1,2}})\s*시(?:\s*(\d{{1,2}})\s*분)?{_DASH}"
-        rf"(오전|오후)?\s*(\d{{1,2}})\s*시(?:\s*(\d{{1,2}})\s*분)?",
+        rf"(오전|오후)?\s*(\d{{1,2}})\s*시(?!간)(?:\s*(\d{{1,2}})\s*분)?{_DASH}"
+        rf"(오전|오후)?\s*(\d{{1,2}})\s*시(?!간)(?:\s*(\d{{1,2}})\s*분)?",
         text,
     )
     if match:
@@ -220,7 +239,7 @@ def parse_time_range(text: str | None) -> tuple[time, time] | None:
         return _resolve_hours(
             int(sh), int(sm or 0), s_mark, int(eh), int(em or 0), e_mark
         )
-    match = re.search(rf"(오전|오후)?\s*(\d{{1,2}}){_DASH}(\d{{1,2}})\s*시", text)
+    match = re.search(rf"(오전|오후)?\s*(\d{{1,2}}){_DASH}(\d{{1,2}})\s*시(?!간)", text)
     if match:
         mark, sh, eh = match.groups()
         return _resolve_hours(int(sh), 0, mark, int(eh), 0, mark)
@@ -250,6 +269,12 @@ def fill_times_from_note(event: "HackathonEvent") -> "HackathonEvent":
     """일정에 시각이 없는 하루짜리 행사의 진행시간 텍스트에서 시각을 읽어 일정에 채운다.
 
     여러 날 행사, 이미 시각이 있는 일정, 시각을 읽을 수 없는 텍스트는 그대로 둔다.
+
+    Args:
+        event: 리드에서 읽은 행사
+
+    Returns:
+        HackathonEvent: 시각을 채운 행사. 채울 수 없으면 받은 그대로
     """
     if event.date_raw is None or event.start_time or event.end_time:
         return event
@@ -263,7 +288,7 @@ def fill_times_from_note(event: "HackathonEvent") -> "HackathonEvent":
     date_raw = {
         "start": f"{day}T{start:%H:%M}:00.000+09:00",
         "end": f"{day}T{end:%H:%M}:00.000+09:00",
-        "time_zone": "Asia/Seoul",
+        "time_zone": None,
     }
     return replace(event, date_raw=date_raw)
 
@@ -272,6 +297,13 @@ def parse_event(page: dict, names: PropertyNames) -> HackathonEvent:
     """노션 페이지를 행사로 바꾼다. 일정이 비어 있어도 행사로 돌려준다.
 
     names.client가 없는 DB(리드 파이프라인)는 제목이 곧 고객·기관명이다.
+
+    Args:
+        page: 노션 페이지 객체
+        names: 해당 DB의 속성 이름
+
+    Returns:
+        HackathonEvent: 행사
     """
     props = page["properties"]
     title_prop = next(p for p in props.values() if p["type"] == "title")
@@ -310,7 +342,14 @@ def _text_prop(value: str | None) -> dict:
 
 
 def to_calendar_properties(event: HackathonEvent) -> dict:
-    """리드 행사를 캘린더 DB 행의 속성 값으로 바꾼다."""
+    """리드 행사를 캘린더 DB 행의 속성 값으로 바꾼다.
+
+    Args:
+        event: 리드 행사
+
+    Returns:
+        dict: 노션 페이지 속성 값
+    """
     names = CALENDAR_PROPERTIES
     return {
         CALENDAR_TITLE: {"title": [{"text": {"content": event.display_name}}]},
@@ -328,12 +367,23 @@ def to_calendar_properties(event: HackathonEvent) -> dict:
 
 
 def is_active(event: HackathonEvent) -> bool:
-    """알림 대상인지 판단한다. 일정이 있고 무산·보류·취소가 아니어야 한다."""
+    """알림 대상인지 판단한다. 일정이 있고 무산·보류·취소가 아니어야 한다.
+
+    Args:
+        event: 행사
+
+    Returns:
+        bool: 알림 대상 여부
+    """
     return event.date_raw is not None and event.status not in EXCLUDED_STATUSES
 
 
 def new_notion_client() -> NotionClient:
-    """속도 제한을 지키는 전송 계층을 쓰는 노션 클라이언트를 만든다."""
+    """속도 제한을 지키는 전송 계층을 쓰는 노션 클라이언트를 만든다.
+
+    Returns:
+        NotionClient: 노션 클라이언트
+    """
     return NotionClient(
         auth=os.environ["NOTION_TOKEN"],
         notion_version="2025-09-03",
@@ -401,6 +451,12 @@ def find_pipeline_data_source_id(notion: NotionClient) -> str:
     """리드 관리 페이지 안의 「리드 파이프라인」 DB에서 data_source_id를 찾는다.
 
     환경변수 HACKATHON_LEAD_DATA_SOURCE_ID가 있으면 탐색 없이 그 값을 쓴다.
+
+    Args:
+        notion: 노션 클라이언트
+
+    Returns:
+        str: 리드 파이프라인 data_source_id
     """
     override = os.environ.get(LEAD_DATA_SOURCE_ENV)
     if override:
@@ -419,6 +475,12 @@ def find_calendar_data_source_id(notion: NotionClient) -> str | None:
     """제목으로 「짓다 운영 캘린더」 data_source를 찾는다. 없으면 None.
 
     환경변수 HACKATHON_CALENDAR_DATA_SOURCE_ID가 있으면 검색 없이 그 값을 쓴다.
+
+    Args:
+        notion: 노션 클라이언트
+
+    Returns:
+        str | None: 캘린더 data_source_id
     """
     override = os.environ.get(CALENDAR_DATA_SOURCE_ENV)
     if override:
@@ -435,7 +497,14 @@ def find_calendar_data_source_id(notion: NotionClient) -> str | None:
 
 
 def require_calendar_data_source_id(notion: NotionClient) -> str:
-    """캘린더 DB의 data_source_id를 돌려준다. 못 찾으면 만들지 않고 에러를 낸다."""
+    """캘린더 DB의 data_source_id를 돌려준다. 못 찾으면 만들지 않고 에러를 낸다.
+
+    Args:
+        notion: 노션 클라이언트
+
+    Returns:
+        str: 캘린더 data_source_id
+    """
     data_source_id = find_calendar_data_source_id(notion)
     if data_source_id is None:
         raise RuntimeError(
@@ -506,7 +575,7 @@ def sync_leads_to_calendar(
                 counts["removed"] += 1
             continue
         mirrored = fill_times_from_note(
-            HackathonEvent(**{**lead.__dict__, "source_id": lead.page_id})
+            replace(lead, title=lead.display_name, source_id=lead.page_id)
         )
         if current is None:
             notion.pages.create(
@@ -536,6 +605,14 @@ def fetch_calendar_events(
 
     시작일 하한(window_start 포함)과 상한을 모두 서버에서 걸어 그 밖의 행은 읽지 않는다.
     window_start는 호출 날짜 이후여야 한다.
+
+    Args:
+        notion: 노션 클라이언트
+        window_start: 시작일 하한(포함)
+        window_end: 시작일 상한(포함)
+
+    Returns:
+        list[HackathonEvent]: 알림 대상 행사
     """
     calendar_id = require_calendar_data_source_id(notion)
     date_property = CALENDAR_PROPERTIES.date

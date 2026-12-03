@@ -153,6 +153,11 @@ class TestTimes:
         ("오후 1~5시", ("13:00", "17:00")),
         ("9~12시", ("09:00", "12:00")),
         ("1일(6H)", None),
+        ("교육 6~8시간", None),
+        ("총 9~10시간", None),
+        ("10시~12시간", None),
+        ("10시간~12시간", None),
+        ("9~5시 간식 제공", ("09:00", "17:00")),
         ("1박 2일", None),
         ("6h", None),
         ("3~5시", None),
@@ -168,6 +173,27 @@ def test_parse_time_range(text, expected):
         assert result is None
     else:
         assert (f"{result[0]:%H:%M}", f"{result[1]:%H:%M}") == expected
+
+
+class TestTimeZone:
+    def event(self, start, time_zone):
+        page = make_lead_page(start=start)
+        page["properties"]["🗓 행사일정(확정)"]["date"]["time_zone"] = time_zone
+        return parse_event(page, LEAD_PROPERTIES)
+
+    def test_naive_time_is_read_in_its_time_zone(self):
+        e = self.event("2026-12-02T10:00:00.000", "America/New_York")
+        assert e.start == date(2026, 12, 3)
+        assert e.start_time.hour == 0
+
+    def test_seoul_time_zone_stays(self):
+        e = self.event("2026-12-02T10:00:00.000", "Asia/Seoul")
+        assert (e.start, e.start_time.hour) == (date(2026, 12, 2), 10)
+
+    def test_signature_matches_across_zone_notation(self):
+        zoned = self.event("2026-12-02T10:00:00.000", "Asia/Seoul")
+        offset = self.event("2026-12-02T10:00:00.000+09:00", None)
+        assert zoned.signature() == offset.signature()
 
 
 class SyncHarness:
@@ -324,7 +350,6 @@ class TestFillTimesFromNote(SyncHarness):
         assert date_prop == {
             "start": "2026-12-05T09:00:00.000+09:00",
             "end": "2026-12-05T17:00:00.000+09:00",
-            "time_zone": "Asia/Seoul",
         }
 
     def test_note_stays_in_the_time_column(self):
@@ -373,6 +398,23 @@ class TestFillTimesFromNote(SyncHarness):
         row = make_calendar_page(start="2026-12-05T09:00:00.000+09:00")
         _, counts = self.run_sync([lead], [row])
         assert counts["unchanged"] == 1
+
+
+class TestWrittenDatePayload(SyncHarness):
+    def test_never_sends_offset_together_with_time_zone(self):
+        notion, _ = self.run_sync(
+            [make_lead_page(start="2026-12-05", duration="9~5시 하루")], []
+        )
+        date_prop = notion.pages.create.call_args.kwargs["properties"]["일정"]["date"]
+        assert "+09:00" in date_prop["start"]
+        assert "time_zone" not in date_prop
+
+    def test_untitled_lead_is_not_rewritten_every_run(self):
+        lead = make_lead_page(title=None)
+        row = make_calendar_page(title="(이름 없음)", client=None)
+        notion, counts = self.run_sync([lead], [row])
+        assert counts["unchanged"] == 1
+        notion.pages.update.assert_not_called()
 
 
 class TestQueriesAreBoundedFromToday(SyncHarness):
