@@ -1,7 +1,9 @@
 from datetime import date
 from unittest.mock import MagicMock, patch
 
-from hackathon_calendar_fixture import make_calendar_page, make_lead_page
+import pytest
+from hackathon_calendar_fixture import make_calendar_page, make_lead_page, rich
+
 from service import hackathon_calendar as svc
 from service.hackathon_calendar import (
     CALENDAR_PROPERTIES,
@@ -10,14 +12,16 @@ from service.hackathon_calendar import (
     sync_leads_to_calendar,
 )
 
+TODAY = date(2026, 12, 3)
+
 
 class TestParseEvent:
     def test_parses_single_day(self):
         e = parse_event(make_lead_page(), LEAD_PROPERTIES)
-        assert e.title == "A대 해커톤"
+        assert e.title == e.client == "A대 해커톤"
         assert e.start == e.end == date(2026, 12, 8)
         assert e.size == 40
-        assert e.place == "서울 A대"
+        assert e.duration == "4시간"
         assert e.source_id == "lead-1"
 
     def test_parses_range(self):
@@ -25,10 +29,8 @@ class TestParseEvent:
         assert e.end == date(2026, 12, 9)
 
     def test_datetime_is_converted_to_kst_date(self):
-        e = parse_event(
-            make_lead_page(start="2026-12-07T16:00:00.000+00:00"), LEAD_PROPERTIES
-        )
-        assert e.start == date(2026, 12, 8)
+        page = make_lead_page(start="2026-12-07T16:00:00.000+00:00")
+        assert parse_event(page, LEAD_PROPERTIES).start == date(2026, 12, 8)
 
     def test_empty_date_still_parses(self):
         e = parse_event(make_lead_page(start=None), LEAD_PROPERTIES)
@@ -37,34 +39,117 @@ class TestParseEvent:
     def test_manual_row_without_source_id(self):
         page = make_calendar_page(kind="자체", source_id=None)
         e = parse_event(page, CALENDAR_PROPERTIES)
-        assert e.kind == "자체"
-        assert e.source_id is None
+        assert e.kind == "자체" and e.source_id is None
+
+    def test_display_name_falls_back_to_client(self):
+        page = make_calendar_page(title=None, client="B대학교", kind="자체")
+        e = parse_event(page, CALENDAR_PROPERTIES)
+        assert e.title is None
+        assert e.display_name == "B대학교"
+
+    def test_display_name_prefers_hackathon_name(self):
+        page = make_calendar_page(title="B대 AI 해커톤", client="B대학교")
+        assert parse_event(page, CALENDAR_PROPERTIES).display_name == "B대 AI 해커톤"
+
+    def test_empty_kind_is_treated_as_own(self):
+        page = make_calendar_page()
+        page["properties"]["구분"] = {"type": "select", "select": None}
+        assert parse_event(page, CALENDAR_PROPERTIES).kind == "자체"
+
+    def test_missing_kind_property_means_lead_row(self):
+        assert parse_event(make_lead_page(), LEAD_PROPERTIES).kind == "리드"
 
 
-class TestSync:
-    def run_sync(self, leads, calendar_rows, today=date(2026, 12, 3)):
+class TestPropertyTypes:
+    def test_plain_text_supports_common_types(self):
+        assert svc._plain_text({"type": "multi_select", "multi_select": []}) is None
+        multi = {
+            "type": "multi_select",
+            "multi_select": [{"name": "오전"}, {"name": "오후"}],
+        }
+        assert svc._plain_text(multi) == "오전, 오후"
+        formula = {"type": "formula", "formula": {"type": "string", "string": "9~5시"}}
+        assert svc._plain_text(formula) == "9~5시"
+        empty = {"type": "formula", "formula": {"type": "number", "number": None}}
+        assert svc._plain_text(empty) is None
+        assert svc._plain_text({"type": "url", "url": "https://a.b"}) == "https://a.b"
+
+    def test_unknown_type_still_fails_loudly(self):
+        with pytest.raises(ValueError):
+            svc._plain_text({"type": "people", "people": []})
+
+    @pytest.mark.parametrize(
+        "text,expected",
+        [
+            ("40", 40),
+            ("40명", 40),
+            ("1,200명", 1200),
+            ("40.0", 40),
+            ("미정", None),
+            (None, None),
+        ],
+    )
+    def test_size_reads_first_number(self, text, expected):
+        assert svc._parse_size(text) == expected
+
+    def test_lead_with_text_size_and_multi_select_time_parses(self):
+        page = make_lead_page()
+        page["properties"]["규모(명)"] = rich("약 40명")
+        page["properties"]["진행시간(본대회)"] = {
+            "type": "multi_select",
+            "multi_select": [{"name": "오전"}],
+        }
+        event = parse_event(page, LEAD_PROPERTIES)
+        assert event.size == 40
+        assert event.duration == "오전"
+
+
+class SyncHarness:
+    def run_sync(self, leads, calendar_rows, today=TODAY):
         notion = MagicMock()
-        responses = {"lead": leads, "calendar": calendar_rows}
+        responses = {"lead-ds": leads, "cal-ds": calendar_rows}
 
         def query(**kwargs):
-            key = "lead" if kwargs["data_source_id"] == "lead-ds" else "calendar"
-            return {"results": responses[key], "has_more": False}
+            return {"results": responses[kwargs["data_source_id"]], "has_more": False}
 
         notion.data_sources.query.side_effect = query
         with (
             patch.object(svc, "find_pipeline_data_source_id", return_value="lead-ds"),
-            patch.object(svc, "ensure_calendar_data_source_id", return_value="cal-ds"),
+            patch.object(svc, "require_calendar_data_source_id", return_value="cal-ds"),
         ):
             counts = sync_leads_to_calendar(notion, today)
         return notion, counts
 
-    def test_creates_missing_lead(self):
+
+class TestSync(SyncHarness):
+    def test_creates_missing_lead_with_only_the_four_fields(self):
         notion, counts = self.run_sync([make_lead_page()], [])
         assert counts == {"created": 1, "updated": 0, "unchanged": 0, "removed": 0}
         props = notion.pages.create.call_args.kwargs["properties"]
-        assert props["출처 ID"]["rich_text"][0]["text"]["content"] == "lead-1"
-        assert props["구분"]["select"]["name"] == "리드"
+        assert set(props) == {
+            "해커톤명",
+            "기관명",
+            "일정",
+            "진행상태",
+            "인원",
+            "시간",
+            "구분",
+            "출처 ID",
+            "리드 카드",
+        }
+        assert props["해커톤명"]["title"][0]["text"]["content"] == "A대 해커톤"
+        assert props["기관명"]["rich_text"][0]["text"]["content"] == "A대 해커톤"
+        assert props["인원"]["number"] == 40
+        assert props["시간"]["rich_text"][0]["text"]["content"] == "4시간"
         assert props["일정"]["date"] == {"start": "2026-12-08", "end": None}
+        assert props["구분"]["select"]["name"] == "리드"
+        assert props["출처 ID"]["rich_text"][0]["text"]["content"] == "lead-1"
+
+    def test_title_is_lead_card_title_as_is(self):
+        notion, _ = self.run_sync([make_lead_page(title="부산내성중학교")], [])
+        props = notion.pages.create.call_args.kwargs["properties"]
+        assert props["해커톤명"]["title"][0]["text"]["content"] == "부산내성중학교"
+        assert props["기관명"]["rich_text"][0]["text"]["content"] == "부산내성중학교"
 
     def test_unchanged_lead_is_not_written(self):
         notion, counts = self.run_sync([make_lead_page()], [make_calendar_page()])
@@ -99,15 +184,28 @@ class TestSync:
         notion.pages.create.assert_not_called()
         notion.pages.update.assert_not_called()
 
-    def test_title_is_lead_card_title_as_is(self):
-        notion, _ = self.run_sync([make_lead_page(title="부산내성중학교")], [])
-        props = notion.pages.create.call_args.kwargs["properties"]
-        assert props["행사 이름"]["title"][0]["text"]["content"] == "부산내성중학교"
-        assert props["행사 업체"]["rich_text"][0]["text"]["content"] == "부산내성중학교"
+    def test_event_that_already_ended_is_skipped_and_kept(self):
+        past = make_lead_page(start="2026-12-01", end="2026-12-02")
+        row = make_calendar_page(start="2026-12-01", end="2026-12-02")
+        notion, counts = self.run_sync([past], [row])
+        assert counts == {"created": 0, "updated": 0, "unchanged": 0, "removed": 0}
+        notion.pages.create.assert_not_called()
+        notion.pages.update.assert_not_called()
+
+    def test_row_whose_lead_is_gone_from_window_is_trashed(self):
+        notion, counts = self.run_sync([], [make_calendar_page()])
+        assert counts["removed"] == 1
+        notion.pages.update.assert_called_once_with(page_id="cal-1", in_trash=True)
+
+    def test_lead_kind_row_without_source_id_is_never_trashed(self):
+        orphan = make_calendar_page(page_id="mine", source_id=None, title="내 행사")
+        notion, counts = self.run_sync([], [orphan])
+        assert counts == {"created": 0, "updated": 0, "unchanged": 0, "removed": 0}
+        notion.pages.update.assert_not_called()
 
     def test_never_writes_to_lead_database(self):
-        calendar_rows = [
-            make_calendar_page(page_id="cal-1", source_id="lead-1", start="2026-12-01"),
+        rows = [
+            make_calendar_page(page_id="cal-1", source_id="lead-1", start="2026-12-09"),
             make_calendar_page(page_id="cal-2", source_id="lead-2", client="B"),
         ]
         leads = [
@@ -115,7 +213,7 @@ class TestSync:
             make_lead_page(page_id="lead-2", status="무산"),
             make_lead_page(page_id="lead-3", title="C"),
         ]
-        notion, _ = self.run_sync(leads, calendar_rows)
+        notion, _ = self.run_sync(leads, rows)
         for call in notion.pages.create.call_args_list:
             assert call.kwargs["parent"]["data_source_id"] == "cal-ds"
         written = {c.kwargs["page_id"] for c in notion.pages.update.call_args_list}
@@ -124,59 +222,60 @@ class TestSync:
         notion.databases.update.assert_not_called()
         notion.data_sources.update.assert_not_called()
 
-    def test_own_rows_are_never_touched(self):
-        notion, _ = self.run_sync([make_lead_page()], [make_calendar_page()])
-        for call in notion.pages.update.call_args_list:
-            assert call.kwargs["page_id"] == "cal-1"
-        calendar_filter = notion.data_sources.query.call_args_list[-1].kwargs["filter"]
-        assert {"property": "구분", "select": {"equals": "리드"}} in calendar_filter[
-            "and"
-        ]
 
-    def test_queries_only_events_from_a_week_before_today(self):
+class TestQueriesAreBoundedFromToday(SyncHarness):
+    def test_sync_queries_only_from_today_inclusive(self):
         notion, _ = self.run_sync([], [], today=date(2026, 12, 10))
-        since = {"on_or_after": "2026-12-03"}
-        lead_call, calendar_call = notion.data_sources.query.call_args_list
-        assert lead_call.kwargs["filter"] == {
-            "property": "🗓 행사일정(확정)",
-            "date": since,
+        on_or_after = {"on_or_after": "2026-12-10"}
+        calls = {
+            c.kwargs["data_source_id"]: c
+            for c in notion.data_sources.query.call_args_list
         }
-        assert {"property": "일정", "date": since} in calendar_call.kwargs["filter"][
-            "and"
+        assert calls["lead-ds"].kwargs["filter"] == {
+            "property": "🗓 행사일정(확정)",
+            "date": on_or_after,
+        }
+        calendar_filter = calls["cal-ds"].kwargs["filter"]["and"]
+        assert {"property": "일정", "date": on_or_after} in calendar_filter
+        assert {"property": "구분", "select": {"equals": "리드"}} in calendar_filter
+
+    def test_every_query_carries_a_lower_bound(self):
+        notion, _ = self.run_sync([make_lead_page()], [make_calendar_page()])
+        for call in notion.data_sources.query.call_args_list:
+            assert "on_or_after" in str(call.kwargs["filter"])
+
+    def test_unfiltered_query_is_impossible(self):
+        notion = MagicMock()
+        with pytest.raises(TypeError):
+            list(svc._iter_pages(notion, "ds"))
+        notion.data_sources.query.assert_not_called()
+
+    def test_pages_are_streamed_across_cursors(self):
+        notion = MagicMock()
+        notion.data_sources.query.side_effect = [
+            {"results": [make_calendar_page()], "has_more": True, "next_cursor": "n"},
+            {"results": [make_calendar_page(page_id="c2")], "has_more": False},
         ]
-
-    def test_event_that_already_ended_is_skipped_and_kept(self):
-        past = make_lead_page(start="2026-12-01", end="2026-12-02")
-        row = make_calendar_page(start="2026-12-01", end="2026-12-02")
-        notion, counts = self.run_sync([past], [row], today=date(2026, 12, 3))
-        assert counts == {"created": 0, "updated": 0, "unchanged": 0, "removed": 0}
-        notion.pages.create.assert_not_called()
-        notion.pages.update.assert_not_called()
-
-    def test_multi_day_event_in_progress_is_still_synced(self):
-        lead = make_lead_page(start="2026-12-02", end="2026-12-04")
-        notion, counts = self.run_sync([lead], [], today=date(2026, 12, 3))
-        assert counts["created"] == 1
-
-    def test_row_whose_lead_is_gone_from_window_is_trashed(self):
-        notion, counts = self.run_sync([], [make_calendar_page()])
-        assert counts["removed"] == 1
-        notion.pages.update.assert_called_once_with(page_id="cal-1", in_trash=True)
+        pages = list(svc._iter_pages(notion, "cal-ds", filter={"x": 1}))
+        assert len(pages) == 2
+        assert notion.data_sources.query.call_args.kwargs["start_cursor"] == "n"
 
 
 class TestFetchCalendarEvents:
     def fetch(self, rows, start, end):
         notion = MagicMock()
         notion.data_sources.query.return_value = {"results": rows, "has_more": False}
-        with patch.object(svc, "find_calendar_data_source_id", return_value="cal-ds"):
+        with patch.object(
+            svc, "require_calendar_data_source_id", return_value="cal-ds"
+        ):
             events = svc.fetch_calendar_events(notion, start, end)
         return notion, events
 
-    def test_bounds_query_on_both_sides(self):
+    def test_bounds_query_from_window_start_inclusive_to_window_end(self):
         notion, _ = self.fetch([], date(2026, 12, 7), date(2026, 12, 13))
         assert notion.data_sources.query.call_args.kwargs["filter"] == {
             "and": [
-                {"property": "일정", "date": {"on_or_after": "2026-11-30"}},
+                {"property": "일정", "date": {"on_or_after": "2026-12-07"}},
                 {"property": "일정", "date": {"on_or_before": "2026-12-13"}},
             ]
         }
@@ -186,12 +285,108 @@ class TestFetchCalendarEvents:
         _, events = self.fetch(rows, date(2026, 12, 7), date(2026, 12, 13))
         assert len(events) == 1
 
-    def test_pages_are_streamed_across_cursors(self):
+
+def block(kind, block_id="b", has_children=False, title=None):
+    data = {"id": block_id, "type": kind, "has_children": has_children}
+    if title is not None:
+        data["child_database"] = {"title": title}
+    return data
+
+
+def children_response(blocks):
+    return {"results": blocks, "has_more": False}
+
+
+class TestDiscovery:
+    def notion_with(self, tree):
         notion = MagicMock()
-        notion.data_sources.query.side_effect = [
-            {"results": [make_calendar_page()], "has_more": True, "next_cursor": "n"},
-            {"results": [make_calendar_page(page_id="c2")], "has_more": False},
-        ]
-        pages = list(svc._iter_pages(notion, "cal-ds"))
-        assert len(pages) == 2
-        assert notion.data_sources.query.call_args.kwargs["start_cursor"] == "n"
+        notion.blocks.children.list.side_effect = lambda **kw: children_response(
+            tree[kw["block_id"]]
+        )
+        notion.databases.retrieve.return_value = {"data_sources": [{"id": "lead-ds"}]}
+        return notion
+
+    def test_finds_top_level_database(self):
+        tree = {
+            svc.LEAD_PAGE_ID: [
+                block("paragraph"),
+                block("child_database", "db1", title="🗂 리드 파이프라인"),
+            ]
+        }
+        notion = self.notion_with(tree)
+        assert svc.find_pipeline_data_source_id(notion) == "lead-ds"
+        notion.databases.retrieve.assert_called_once_with(database_id="db1")
+
+    def test_finds_database_nested_in_columns(self):
+        tree = {
+            svc.LEAD_PAGE_ID: [block("column_list", "cl", has_children=True)],
+            "cl": [block("column", "col", has_children=True)],
+            "col": [block("child_database", "deep", title="🗂 리드 파이프라인")],
+        }
+        notion = self.notion_with(tree)
+        assert svc.find_pipeline_data_source_id(notion) == "lead-ds"
+        notion.databases.retrieve.assert_called_once_with(database_id="deep")
+
+    def test_does_not_descend_into_child_pages(self):
+        tree = {svc.LEAD_PAGE_ID: [block("child_page", "page", has_children=True)]}
+        notion = self.notion_with(tree)
+        with pytest.raises(RuntimeError):
+            svc.find_pipeline_data_source_id(notion)
+        assert notion.blocks.children.list.call_count == 1
+
+    def test_missing_database_raises_with_env_hint(self):
+        notion = self.notion_with({svc.LEAD_PAGE_ID: []})
+        with pytest.raises(RuntimeError, match="HACKATHON_LEAD_DATA_SOURCE_ID"):
+            svc.find_pipeline_data_source_id(notion)
+
+    def test_env_override_skips_discovery(self, monkeypatch):
+        monkeypatch.setenv("HACKATHON_LEAD_DATA_SOURCE_ID", "from-env")
+        notion = MagicMock()
+        assert svc.find_pipeline_data_source_id(notion) == "from-env"
+        notion.blocks.children.list.assert_not_called()
+
+    def search_result(self, *items):
+        notion = MagicMock()
+        notion.search.return_value = {"results": list(items)}
+        return notion
+
+    def item(self, title, item_id="ds", in_trash=False):
+        return {"id": item_id, "title": [{"plain_text": title}], "in_trash": in_trash}
+
+    def test_find_calendar_matches_exact_title_only(self):
+        notion = self.search_result(
+            self.item("짓다 운영 캘린더 (옛)", "old"),
+            self.item("짓다 운영 캘린더", "new"),
+        )
+        assert svc.find_calendar_data_source_id(notion) == "new"
+
+    def test_find_calendar_ignores_trashed(self):
+        notion = self.search_result(self.item("짓다 운영 캘린더", in_trash=True))
+        assert svc.find_calendar_data_source_id(notion) is None
+
+    def test_require_raises_instead_of_creating(self):
+        notion = self.search_result()
+        with pytest.raises(RuntimeError, match="찾지 못했습니다"):
+            svc.require_calendar_data_source_id(notion)
+        notion.databases.create.assert_not_called()
+
+    def test_sync_without_calendar_database_does_not_create_one(self):
+        notion = self.search_result()
+        with pytest.raises(RuntimeError):
+            sync_leads_to_calendar(notion, TODAY)
+        notion.databases.create.assert_not_called()
+        notion.pages.create.assert_not_called()
+        notion.data_sources.query.assert_not_called()
+
+
+class TestClient:
+    def test_uses_throttled_transport(self, monkeypatch):
+        monkeypatch.setenv("NOTION_TOKEN", "t")
+        with (
+            patch.object(svc, "NotionClient") as client_cls,
+            patch.object(svc, "build_client", return_value="throttled") as build,
+        ):
+            svc.new_notion_client()
+        build.assert_called_once_with()
+        assert client_cls.call_args.kwargs["client"] == "throttled"
+        assert client_cls.call_args.kwargs["notion_version"] == "2025-09-03"

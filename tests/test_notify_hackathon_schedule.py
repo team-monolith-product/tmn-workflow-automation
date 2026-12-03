@@ -1,9 +1,10 @@
 from datetime import date
 from unittest.mock import patch
 
+from hackathon_calendar_fixture import make_calendar_page
+
 from scripts import notify_hackathon_schedule as mod
 from service.hackathon_calendar import CALENDAR_PROPERTIES, is_active, parse_event
-from hackathon_calendar_fixture import make_calendar_page
 
 
 def event(**kwargs):
@@ -43,92 +44,111 @@ class TestNextWeekStart:
 
 class TestFormat:
     def test_weekly_empty(self):
-        text = mod.format_weekly_plan([], date(2026, 12, 7), {})
+        text = mod.format_weekly_plan([], date(2026, 12, 7))
         assert "다음 주에 예정된 해커톤이 없습니다" in text
         assert "12월 7일(월) ~ 12월 13일(일)" in text
 
-    def test_weekly_mentions_assignee_when_matched(self):
+    def test_shows_name_client_size_and_time(self):
         text = mod.format_weekly_plan(
-            [event()], date(2026, 12, 7), {"ksy@team-mono.com": "U123"}
-        )
-        assert "<@U123>" in text
-        assert "40명" in text
-        assert "12월 8일(화)" in text
-
-    def test_falls_back_to_name_when_no_slack_match(self):
-        text = mod.format_tomorrow_reminder([event()], date(2026, 12, 8), {})
-        assert "담당 세윤" in text
-
-    def test_shows_all_six_fields(self):
-        text = mod.format_weekly_plan(
-            [event(client="A대학교", place="서울 A대", duration="10:00~14:00")],
+            [
+                event(
+                    title="A대 AI 해커톤",
+                    client="A대학교",
+                    size=40,
+                    duration="10:00~14:00",
+                )
+            ],
             date(2026, 12, 7),
-            {},
         )
         for expected in [
-            "A대 해커톤",
+            "A대 AI 해커톤",
             "🏢 A대학교",
-            "📅 12월 8일(화)",
-            "📍 서울 A대",
             "👥 40명",
-            "⏰ 10:00~14:00",
+            "12월 8일(화)",
+            "10:00~14:00",
         ]:
             assert expected in text
 
+    def test_only_those_fields_are_shown(self):
+        text = mod.format_weekly_plan([event()], date(2026, 12, 7))
+        for banned in ["담당", "진행상태", "수주·계약", "📍", "<@", "`자체`"]:
+            assert banned not in text
+
     def test_missing_values_show_undecided(self):
         text = mod.format_weekly_plan(
-            [event(place=None, size=None, duration=None, client=None)],
-            date(2026, 12, 7),
-            {},
+            [event(size=None, duration=None)], date(2026, 12, 7)
         )
-        assert "🏢 미정" in text and "📍 미정" in text
-        assert "👥 미정" in text and "⏰ 미정" in text
+        assert "👥 미정" in text
+        assert "12월 8일(화) 미정" in text
 
-    def test_company_hidden_when_same_as_title(self):
+    def test_name_falls_back_to_client_when_hackathon_name_is_empty(self):
         text = mod.format_weekly_plan(
-            [event(title="부산내성중학교", client="부산내성중학교")],
-            date(2026, 12, 7),
-            {},
+            [event(title=None, client="B대학교", kind="자체")], date(2026, 12, 7)
+        )
+        assert "*<https://notion.so/cal-1|B대학교>*" in text
+        assert "🏢" not in text
+
+    def test_client_hidden_when_same_as_name(self):
+        text = mod.format_weekly_plan(
+            [event(title="부산내성중학교", client="부산내성중학교")], date(2026, 12, 7)
         )
         assert "🏢" not in text
 
-    def test_own_hackathon_is_tagged(self):
-        text = mod.format_weekly_plan([event(kind="자체")], date(2026, 12, 7), {})
-        assert "`자체`" in text
-        assert "`자체`" not in mod.format_weekly_plan([event()], date(2026, 12, 7), {})
+    def test_tomorrow_header(self):
+        text = mod.format_tomorrow_reminder([event()], date(2026, 12, 8))
+        assert "내일(12월 8일(화))" in text
 
 
 class TestRun:
     def run_mode(self, mode, today, events):
         with (
             patch.object(mod, "new_notion_client"),
-            patch.object(mod, "fetch_calendar_events", return_value=events),
-            patch.object(mod, "get_email_to_user_id", return_value={}),
+            patch.object(mod, "fetch_calendar_events", return_value=events) as fetch,
             patch.object(mod, "WebClient") as slack,
             patch.dict("os.environ", {"SLACK_BOT_TOKEN": "x"}),
         ):
             mod._run(mode, today, dry_run=False)
-            return slack.return_value.chat_postMessage
+            return slack.return_value.chat_postMessage, fetch
 
     def test_tomorrow_skips_when_no_event(self):
-        post = self.run_mode("tomorrow", date(2026, 12, 7), [event(start="2026-12-20")])
+        post, _ = self.run_mode(
+            "tomorrow", date(2026, 12, 7), [event(start="2026-12-20")]
+        )
         post.assert_not_called()
 
     def test_tomorrow_posts_event_starting_tomorrow(self):
-        post = self.run_mode("tomorrow", date(2026, 12, 7), [event(start="2026-12-08")])
+        post, _ = self.run_mode(
+            "tomorrow", date(2026, 12, 7), [event(start="2026-12-08")]
+        )
         post.assert_called_once()
         assert "내일" in post.call_args.kwargs["text"]
         assert post.call_args.kwargs["channel"] == "C0CNSN4QBAQ"
 
     def test_weekly_posts_next_week_on_friday(self):
-        post = self.run_mode("weekly", date(2026, 12, 4), [event(start="2026-12-08")])
+        post, _ = self.run_mode(
+            "weekly", date(2026, 12, 4), [event(start="2026-12-08")]
+        )
         text = post.call_args.kwargs["text"]
         assert "다음 주" in text
         assert "12월 7일(월)" in text
 
     def test_weekly_always_posts(self):
-        post = self.run_mode("weekly", date(2026, 12, 4), [])
+        post, _ = self.run_mode("weekly", date(2026, 12, 4), [])
         post.assert_called_once()
+
+    def test_weekly_fetch_never_looks_before_the_run_date(self):
+        _, fetch = self.run_mode("weekly", date(2026, 12, 4), [])
+        _, window_start, window_end = fetch.call_args.args
+        assert window_start == date(2026, 12, 7) > date(2026, 12, 4)
+        assert window_end == date(2026, 12, 13)
+
+    def test_tomorrow_fetch_is_only_tomorrow(self):
+        _, fetch = self.run_mode("tomorrow", date(2026, 12, 7), [])
+        _, window_start, window_end = fetch.call_args.args
+        assert window_start == window_end == date(2026, 12, 8)
+
+    def test_slack_users_are_not_listed(self):
+        assert not hasattr(mod, "get_email_to_user_id")
 
 
 class TestActive:

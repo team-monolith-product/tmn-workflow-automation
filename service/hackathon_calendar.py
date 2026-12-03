@@ -2,27 +2,32 @@
 짓다 운영 캘린더 서비스
 
 노션 「짓다 해커톤 리드 관리」의 리드 파이프라인 DB를 그대로 따라가는
-「짓다 운영 캘린더」 DB를 만들고 동기화한다. 캘린더 DB에는 사람이 직접
-입력하는 자체 해커톤(구분=자체)도 함께 둔다. 동기화는 구분=리드 행만 건드린다.
+「짓다 운영 캘린더」 DB를 동기화한다. 캘린더 DB에는 사람이 직접 입력하는
+자체 해커톤(구분=자체)도 함께 둔다. 동기화는 출처 ID가 있는 구분=리드 행만 건드린다.
+
+보여주는 값은 해커톤명(없으면 기관명), 기관명, 인원, 시간(일정·진행시간)뿐이다.
+모든 DB 조회는 동작한 날짜(포함) 이후의 일정만 서버에서 걸러 가져온다.
 """
 
 import os
+import re
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
 from notion_client import Client as NotionClient
+
+from service.notion_transport import build_client
 
 KST = ZoneInfo("Asia/Seoul")
 
 LEAD_PAGE_ID = "37c1cc82-0da6-8195-aff1-d1412e698e36"
 PIPELINE_DB_TITLE = "리드 파이프라인"
 CALENDAR_DB_TITLE = "짓다 운영 캘린더"
-CALENDAR_PARENT_PAGE_ID = os.environ.get(
-    "HACKATHON_CALENDAR_PARENT_PAGE_ID", "42a1cc82-0da6-80ed-9147-d067852edd39"
-)
+LEAD_DATA_SOURCE_ENV = "HACKATHON_LEAD_DATA_SOURCE_ID"
+CALENDAR_DATA_SOURCE_ENV = "HACKATHON_CALENDAR_DATA_SOURCE_ID"
+MAX_BLOCK_DEPTH = 4
 
-LOOKBACK_DAYS = 7
 KIND_LEAD = "리드"
 KIND_OWN = "자체"
 EXCLUDED_STATUSES = {"무산", "보류", "취소"}
@@ -34,32 +39,26 @@ class PropertyNames:
 
     date: str
     status: str
-    assignee: str
     size: str
     duration: str
-    place: str
     client: str | None = None
 
 
 LEAD_PROPERTIES = PropertyNames(
     date="🗓 행사일정(확정)",
     status="진행상태",
-    assignee="담당",
     size="규모(명)",
     duration="진행시간(본대회)",
-    place="📍 행사 장소",
 )
 
 CALENDAR_PROPERTIES = PropertyNames(
     date="일정",
     status="진행상태",
-    assignee="담당",
-    size="규모(명)",
+    size="인원",
     duration="시간",
-    place="장소",
-    client="행사 업체",
+    client="기관명",
 )
-CALENDAR_TITLE = "행사 이름"
+CALENDAR_TITLE = "해커톤명"
 CALENDAR_KIND = "구분"
 CALENDAR_SOURCE_ID = "출처 ID"
 CALENDAR_LEAD_URL = "리드 카드"
@@ -69,18 +68,21 @@ CALENDAR_LEAD_URL = "리드 카드"
 class HackathonEvent:
     """캘린더에 올라가는 해커톤 행사 하나"""
 
-    title: str
+    title: str | None
     client: str | None
     date_raw: dict | None
     status: str
-    assignees: list[dict]
     size: int | None
     duration: str | None
-    place: str | None
     url: str
     kind: str = KIND_OWN
     source_id: str | None = None
     page_id: str | None = field(default=None, compare=False)
+
+    @property
+    def display_name(self) -> str:
+        """해커톤명. 없으면 기관명을 쓴다."""
+        return self.title or self.client or "(이름 없음)"
 
     @property
     def start(self) -> date | None:
@@ -101,10 +103,8 @@ class HackathonEvent:
             self.client,
             (self.date_raw["start"], self.date_raw["end"]) if self.date_raw else None,
             self.status,
-            tuple(a["id"] for a in self.assignees),
             self.size,
             self.duration,
-            self.place,
         )
 
 
@@ -119,16 +119,29 @@ def _to_kst_date(value: str) -> date:
 
 
 def _plain_text(prop: dict) -> str | None:
-    """title·rich_text·select·status·number 속성을 문자열로 바꾼다."""
+    """노션 속성 값을 문자열로 바꾼다. 비어 있으면 None."""
     kind = prop["type"]
     if kind in ("title", "rich_text"):
         text = "".join(part["plain_text"] for part in prop[kind])
         return text or None
     if kind in ("select", "status"):
         return prop[kind]["name"] if prop[kind] else None
+    if kind == "multi_select":
+        return ", ".join(option["name"] for option in prop[kind]) or None
     if kind == "number":
         return None if prop["number"] is None else str(prop["number"])
+    if kind == "formula":
+        value = prop["formula"][prop["formula"]["type"]]
+        return None if value is None else str(value)
+    if kind in ("url", "phone_number", "email"):
+        return prop[kind]
     raise ValueError(f"지원하지 않는 속성 타입: {kind}")
+
+
+def _parse_size(text: str | None) -> int | None:
+    """「40」「40명」「1,200명」처럼 적힌 인원에서 첫 숫자를 읽는다."""
+    match = re.search(r"\d+", (text or "").replace(",", ""))
+    return int(match.group()) if match else None
 
 
 def parse_event(page: dict, names: PropertyNames) -> HackathonEvent:
@@ -140,21 +153,9 @@ def parse_event(page: dict, names: PropertyNames) -> HackathonEvent:
     title_prop = next(p for p in props.values() if p["type"] == "title")
     date_value = props[names.date]["date"]
     size = _plain_text(props[names.size]) if names.size in props else None
-    assignees = (
-        [
-            {
-                "id": u["id"],
-                "name": u.get("name"),
-                "email": (u.get("person") or {}).get("email"),
-            }
-            for u in props[names.assignee]["people"]
-        ]
-        if names.assignee in props
-        else []
-    )
     kind_prop = props.get(CALENDAR_KIND)
     source_prop = props.get(CALENDAR_SOURCE_ID)
-    title = _plain_text(title_prop) or "(제목 없음)"
+    title = _plain_text(title_prop)
     client = _plain_text(props[names.client]) if names.client in props else title
     return HackathonEvent(
         title=title,
@@ -165,14 +166,12 @@ def parse_event(page: dict, names: PropertyNames) -> HackathonEvent:
             else None
         ),
         status=_plain_text(props[names.status]) or "",
-        assignees=assignees,
-        size=int(float(size)) if size else None,
+        size=_parse_size(size),
         duration=(
             _plain_text(props[names.duration]) if names.duration in props else None
         ),
-        place=_plain_text(props[names.place]) if names.place in props else None,
         url=page["url"],
-        kind=_plain_text(kind_prop) if kind_prop else KIND_LEAD,
+        kind=(_plain_text(kind_prop) or KIND_OWN) if kind_prop else KIND_LEAD,
         source_id=_plain_text(source_prop) if source_prop else page["id"],
         page_id=page["id"],
     )
@@ -186,14 +185,12 @@ def to_calendar_properties(event: HackathonEvent) -> dict:
     """리드 행사를 캘린더 DB 행의 속성 값으로 바꾼다."""
     names = CALENDAR_PROPERTIES
     return {
-        CALENDAR_TITLE: {"title": [{"text": {"content": event.title}}]},
+        CALENDAR_TITLE: {"title": [{"text": {"content": event.display_name}}]},
         names.client: _text_prop(event.client),
         names.date: {"date": event.date_raw},
         names.status: {"select": {"name": event.status} if event.status else None},
-        names.assignee: {"people": [{"id": a["id"]} for a in event.assignees]},
         names.size: {"number": event.size},
         names.duration: _text_prop(event.duration),
-        names.place: _text_prop(event.place),
         CALENDAR_KIND: {"select": {"name": KIND_LEAD}},
         CALENDAR_SOURCE_ID: _text_prop(event.source_id),
         CALENDAR_LEAD_URL: {"url": event.url},
@@ -206,14 +203,22 @@ def is_active(event: HackathonEvent) -> bool:
 
 
 def new_notion_client() -> NotionClient:
-    return NotionClient(auth=os.environ["NOTION_TOKEN"], notion_version="2025-09-03")
+    """속도 제한을 지키는 전송 계층을 쓰는 노션 클라이언트를 만든다."""
+    return NotionClient(
+        auth=os.environ["NOTION_TOKEN"],
+        notion_version="2025-09-03",
+        client=build_client(),
+    )
 
 
-def _iter_pages(notion: NotionClient, data_source_id: str, **body):
-    """DB 쿼리 결과를 100건씩 받아 페이지 하나씩 내준다. 전체를 메모리에 쌓지 않는다."""
+def _iter_pages(notion: NotionClient, data_source_id: str, *, filter: dict):
+    """필터에 맞는 DB 행을 100건씩 받아 하나씩 내준다. 전체를 메모리에 쌓지 않는다.
+
+    전체 조회를 막으려고 filter는 반드시 넘겨야 한다.
+    """
     cursor = None
     while True:
-        kwargs = {"data_source_id": data_source_id, "page_size": 100, **body}
+        kwargs = {"data_source_id": data_source_id, "page_size": 100, "filter": filter}
         if cursor:
             kwargs["start_cursor"] = cursor
         resp = notion.data_sources.query(**kwargs)
@@ -223,30 +228,71 @@ def _iter_pages(notion: NotionClient, data_source_id: str, **body):
         cursor = resp["next_cursor"]
 
 
-def find_pipeline_data_source_id(notion: NotionClient) -> str:
-    """리드 관리 페이지 안의 「리드 파이프라인」 DB에서 data_source_id를 찾는다."""
+def _iter_children(notion: NotionClient, block_id: str):
+    """블록의 자식을 100건씩 받아 하나씩 내준다."""
     cursor = None
     while True:
-        kwargs = {"block_id": LEAD_PAGE_ID, "page_size": 100}
+        kwargs = {"block_id": block_id, "page_size": 100}
         if cursor:
             kwargs["start_cursor"] = cursor
         resp = notion.blocks.children.list(**kwargs)
-        for block in resp["results"]:
-            if (
-                block["type"] == "child_database"
-                and PIPELINE_DB_TITLE in block["child_database"]["title"]
-            ):
-                database = notion.databases.retrieve(database_id=block["id"])
-                return database["data_sources"][0]["id"]
+        yield from resp["results"]
         if not resp["has_more"]:
-            raise RuntimeError(
-                f"'{PIPELINE_DB_TITLE}' DB를 리드 관리 페이지에서 찾지 못했습니다."
-            )
+            return
         cursor = resp["next_cursor"]
 
 
+def _find_pipeline_database_id(
+    notion: NotionClient, block_id: str, depth: int = 0
+) -> str | None:
+    """block_id 아래에서 「리드 파이프라인」 DB를 찾는다. 컬럼·토글 안까지 내려간다."""
+    containers = []
+    for block in _iter_children(notion, block_id):
+        if (
+            block["type"] == "child_database"
+            and PIPELINE_DB_TITLE in block["child_database"]["title"]
+        ):
+            return block["id"]
+        if block["has_children"] and block["type"] not in (
+            "child_page",
+            "child_database",
+        ):
+            containers.append(block["id"])
+    if depth >= MAX_BLOCK_DEPTH:
+        return None
+    for container_id in containers:
+        found = _find_pipeline_database_id(notion, container_id, depth + 1)
+        if found:
+            return found
+    return None
+
+
+def find_pipeline_data_source_id(notion: NotionClient) -> str:
+    """리드 관리 페이지 안의 「리드 파이프라인」 DB에서 data_source_id를 찾는다.
+
+    환경변수 HACKATHON_LEAD_DATA_SOURCE_ID가 있으면 탐색 없이 그 값을 쓴다.
+    """
+    override = os.environ.get(LEAD_DATA_SOURCE_ENV)
+    if override:
+        return override
+    database_id = _find_pipeline_database_id(notion, LEAD_PAGE_ID)
+    if database_id is None:
+        raise RuntimeError(
+            f"'{PIPELINE_DB_TITLE}' DB를 리드 관리 페이지에서 찾지 못했습니다. "
+            f"{LEAD_DATA_SOURCE_ENV}로 data_source_id를 직접 지정할 수 있습니다."
+        )
+    database = notion.databases.retrieve(database_id=database_id)
+    return database["data_sources"][0]["id"]
+
+
 def find_calendar_data_source_id(notion: NotionClient) -> str | None:
-    """제목으로 「짓다 운영 캘린더」 data_source를 찾는다. 없으면 None."""
+    """제목으로 「짓다 운영 캘린더」 data_source를 찾는다. 없으면 None.
+
+    환경변수 HACKATHON_CALENDAR_DATA_SOURCE_ID가 있으면 검색 없이 그 값을 쓴다.
+    """
+    override = os.environ.get(CALENDAR_DATA_SOURCE_ENV)
+    if override:
+        return override
     resp = notion.search(
         query=CALENDAR_DB_TITLE,
         filter={"property": "object", "value": "data_source"},
@@ -258,58 +304,33 @@ def find_calendar_data_source_id(notion: NotionClient) -> str | None:
     return None
 
 
-def create_calendar_database(notion: NotionClient) -> str:
-    """상위 페이지 아래에 캘린더 DB를 만들고 data_source_id를 돌려준다."""
-    names = CALENDAR_PROPERTIES
-    database = notion.databases.create(
-        parent={"type": "page_id", "page_id": CALENDAR_PARENT_PAGE_ID},
-        title=[{"type": "text", "text": {"content": CALENDAR_DB_TITLE}}],
-        initial_data_source={
-            "properties": {
-                CALENDAR_TITLE: {"title": {}},
-                names.client: {"rich_text": {}},
-                names.date: {"date": {}},
-                CALENDAR_KIND: {
-                    "select": {
-                        "options": [
-                            {"name": KIND_LEAD, "color": "blue"},
-                            {"name": KIND_OWN, "color": "green"},
-                        ]
-                    }
-                },
-                names.status: {"select": {}},
-                names.assignee: {"people": {}},
-                names.size: {"number": {"format": "number"}},
-                names.duration: {"rich_text": {}},
-                names.place: {"rich_text": {}},
-                CALENDAR_LEAD_URL: {"url": {}},
-                CALENDAR_SOURCE_ID: {"rich_text": {}},
-            }
-        },
-    )
-    return database["data_sources"][0]["id"]
+def require_calendar_data_source_id(notion: NotionClient) -> str:
+    """캘린더 DB의 data_source_id를 돌려준다. 못 찾으면 만들지 않고 에러를 낸다."""
+    data_source_id = find_calendar_data_source_id(notion)
+    if data_source_id is None:
+        raise RuntimeError(
+            f"'{CALENDAR_DB_TITLE}' DB를 찾지 못했습니다. 노션에 DB가 있고 봇의 연동이 "
+            f"연결돼 있는지 확인하거나 {CALENDAR_DATA_SOURCE_ENV}로 지정하세요."
+        )
+    return data_source_id
 
 
-def ensure_calendar_data_source_id(notion: NotionClient) -> str:
-    """캘린더 DB가 없으면 만들고 data_source_id를 돌려준다."""
-    return find_calendar_data_source_id(notion) or create_calendar_database(notion)
-
-
-def _upcoming_filter(property_name: str, since: date) -> dict:
+def _from_date_filter(property_name: str, since: date) -> dict:
+    """since(포함) 이후 일정만 고르는 필터. 모든 조회의 하한이다."""
     return {"property": property_name, "date": {"on_or_after": since.isoformat()}}
 
 
 def sync_leads_to_calendar(
     notion: NotionClient, today: date | None = None
 ) -> dict[str, int]:
-    """오늘 이후의 리드 행사를 캘린더 DB(구분=리드)에 그대로 옮긴다.
+    """동작한 날짜(포함) 이후의 리드 행사만 캘린더 DB(구분=리드)에 그대로 옮긴다.
 
     리드 쪽 행사 운영 캘린더처럼 확정 일정이 있고 무산·보류가 아닌 리드만 옮기며,
-    제목은 리드 카드 제목(고객·기관명) 그대로 쓴다. 지난 행사는 읽지도 건드리지도
-    않는다. 여러 날에 걸친 행사가 진행 중일 수 있어 시작일을 LOOKBACK_DAYS만큼
-    거슬러 조회하되, 종료일이 오늘 이전이면 건너뛴다. 리드 DB는 읽기만 하고,
-    구분=자체 행과 리드 DB는 건드리지 않는다. 조회 범위의 리드 결과에 더는 없거나
-    무산·보류가 된 리드의 행은 휴지통으로 보낸다(노션 휴지통에서 복구 가능).
+    해커톤명은 리드 카드 제목(기관명) 그대로 쓴다. 리드 DB와 캘린더 DB 모두 today
+    이후 일정만 서버에서 걸러 읽고, 지난 행사는 읽지도 건드리지도 않는다.
+    리드 DB는 읽기만 하며 구분=자체 행과 출처 ID가 없는 행은 건드리지 않는다.
+    조회 범위의 리드 결과에 더는 없거나 무산·보류가 된 리드의 행은 휴지통으로
+    보낸다(노션 휴지통에서 복구 가능).
 
     Args:
         notion: 노션 클라이언트
@@ -319,37 +340,32 @@ def sync_leads_to_calendar(
         dict[str, int]: created, updated, unchanged, removed 건수
     """
     today = today or datetime.now(KST).date()
-    since = today - timedelta(days=LOOKBACK_DAYS)
 
-    lead_events = [
-        parse_event(page, LEAD_PROPERTIES)
-        for page in _iter_pages(
-            notion,
-            find_pipeline_data_source_id(notion),
-            filter=_upcoming_filter(LEAD_PROPERTIES.date, since),
-        )
-    ]
-    calendar_id = ensure_calendar_data_source_id(notion)
-    existing = {
-        e.source_id: e
-        for e in (
-            parse_event(page, CALENDAR_PROPERTIES)
-            for page in _iter_pages(
-                notion,
-                calendar_id,
-                filter={
-                    "and": [
-                        {"property": CALENDAR_KIND, "select": {"equals": KIND_LEAD}},
-                        _upcoming_filter(CALENDAR_PROPERTIES.date, since),
-                    ]
-                },
-            )
-        )
-    }
+    calendar_id = require_calendar_data_source_id(notion)
+    existing = {}
+    for page in _iter_pages(
+        notion,
+        calendar_id,
+        filter={
+            "and": [
+                {"property": CALENDAR_KIND, "select": {"equals": KIND_LEAD}},
+                _from_date_filter(CALENDAR_PROPERTIES.date, today),
+            ]
+        },
+    ):
+        row = parse_event(page, CALENDAR_PROPERTIES)
+        if row.source_id:
+            existing[row.source_id] = row
 
     counts = {"created": 0, "updated": 0, "unchanged": 0, "removed": 0}
     seen = set()
-    for lead in lead_events:
+    lead_pages = _iter_pages(
+        notion,
+        find_pipeline_data_source_id(notion),
+        filter=_from_date_filter(LEAD_PROPERTIES.date, today),
+    )
+    for page in lead_pages:
+        lead = parse_event(page, LEAD_PROPERTIES)
         seen.add(lead.page_id)
         current = existing.get(lead.page_id)
         if lead.date_raw is not None and lead.end < today:
@@ -384,25 +400,19 @@ def sync_leads_to_calendar(
 def fetch_calendar_events(
     notion: NotionClient, window_start: date, window_end: date
 ) -> list[HackathonEvent]:
-    """기간이 [window_start, window_end] 근처인 알림 대상 행사만 캘린더 DB에서 가져온다.
+    """시작일이 [window_start, window_end]인 알림 대상 행사만 캘린더 DB에서 가져온다.
 
-    여러 날에 걸친 행사가 window_start 전에 시작했을 수 있어 시작일을
-    LOOKBACK_DAYS만큼 거슬러 조회한다. 정확한 겹침 판단은 호출자가 한다.
-    지난 행사 전체를 읽지 않도록 시작일 상한·하한을 모두 서버에서 건다.
+    시작일 하한(window_start 포함)과 상한을 모두 서버에서 걸어 그 밖의 행은 읽지 않는다.
+    window_start는 호출 날짜 이후여야 한다.
     """
-    calendar_id = find_calendar_data_source_id(notion)
-    if calendar_id is None:
-        raise RuntimeError(
-            f"'{CALENDAR_DB_TITLE}' DB가 없습니다. 동기화 작업이 먼저 DB를 만듭니다."
-        )
-    since = window_start - timedelta(days=LOOKBACK_DAYS)
+    calendar_id = require_calendar_data_source_id(notion)
     date_property = CALENDAR_PROPERTIES.date
     pages = _iter_pages(
         notion,
         calendar_id,
         filter={
             "and": [
-                _upcoming_filter(date_property, since),
+                _from_date_filter(date_property, window_start),
                 {
                     "property": date_property,
                     "date": {"on_or_before": window_end.isoformat()},
