@@ -104,6 +104,42 @@ class TestPropertyTypes:
         assert event.duration == "오전"
 
 
+class TestTimes:
+    def parsed(self, start, end=None):
+        return parse_event(
+            make_calendar_page(start=start, end=end), CALENDAR_PROPERTIES
+        )
+
+    def test_date_only_has_no_time(self):
+        e = self.parsed("2026-12-02", "2026-12-03")
+        assert e.start_time is None and e.end_time is None
+
+    def test_start_and_end_times_are_kst(self):
+        e = self.parsed(
+            "2026-12-02T10:00:00.000+09:00", "2026-12-03T17:00:00.000+09:00"
+        )
+        assert (e.start_time.hour, e.start_time.minute) == (10, 0)
+        assert (e.end_time.hour, e.end_time.minute) == (17, 0)
+        assert (e.start, e.end) == (date(2026, 12, 2), date(2026, 12, 3))
+
+    def test_utc_evening_rolls_into_next_kst_day(self):
+        e = self.parsed("2026-12-02T16:00:00.000+00:00")
+        assert e.start == date(2026, 12, 3)
+        assert e.start_time.hour == 1
+
+    def test_time_zone_is_kept_when_present(self):
+        page = make_lead_page(start="2026-12-02T10:00:00.000", end=None)
+        page["properties"]["🗓 행사일정(확정)"]["date"]["time_zone"] = "Asia/Seoul"
+        e = parse_event(page, LEAD_PROPERTIES)
+        assert e.date_raw["time_zone"] == "Asia/Seoul"
+        props = svc.to_calendar_properties(e)
+        assert props["일정"]["date"]["time_zone"] == "Asia/Seoul"
+
+    def test_missing_time_zone_is_not_sent(self):
+        e = self.parsed("2026-12-02T10:00:00.000+09:00")
+        assert "time_zone" not in svc.to_calendar_properties(e)["일정"]["date"]
+
+
 class SyncHarness:
     def run_sync(self, leads, calendar_rows, today=TODAY):
         notion = MagicMock()
@@ -221,6 +257,31 @@ class TestSync(SyncHarness):
         notion.databases.create.assert_not_called()
         notion.databases.update.assert_not_called()
         notion.data_sources.update.assert_not_called()
+
+
+class TestSyncKeepsTimes(SyncHarness):
+    def test_lead_times_are_copied_as_is(self):
+        lead = make_lead_page(
+            start="2026-12-09T10:00:00.000+09:00", end="2026-12-10T17:00:00.000+09:00"
+        )
+        notion, _ = self.run_sync([lead], [])
+        date_prop = notion.pages.create.call_args.kwargs["properties"]["일정"]["date"]
+        assert date_prop == {
+            "start": "2026-12-09T10:00:00.000+09:00",
+            "end": "2026-12-10T17:00:00.000+09:00",
+        }
+
+    def test_changed_time_on_same_day_updates_row(self):
+        lead = make_lead_page(start="2026-12-09T14:00:00.000+09:00")
+        row = make_calendar_page(start="2026-12-09T10:00:00.000+09:00")
+        notion, counts = self.run_sync([lead], [row])
+        assert counts["updated"] == 1
+
+    def test_same_time_is_unchanged(self):
+        lead = make_lead_page(start="2026-12-09T10:00:00.000+09:00")
+        row = make_calendar_page(start="2026-12-09T10:00:00.000+09:00")
+        _, counts = self.run_sync([lead], [row])
+        assert counts["unchanged"] == 1
 
 
 class TestQueriesAreBoundedFromToday(SyncHarness):

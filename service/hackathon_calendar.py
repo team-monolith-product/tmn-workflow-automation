@@ -5,14 +5,15 @@
 「짓다 운영 캘린더」 DB를 동기화한다. 캘린더 DB에는 사람이 직접 입력하는
 자체 해커톤(구분=자체)도 함께 둔다. 동기화는 출처 ID가 있는 구분=리드 행만 건드린다.
 
-보여주는 값은 해커톤명(없으면 기관명), 기관명, 인원, 시간(일정·진행시간)뿐이다.
+보여주는 값은 해커톤명(없으면 기관명), 기관명, 인원, 시간뿐이다. 시간은 일정(날짜 칸)에
+「시간 포함」으로 넣은 시작·종료 시각이고, 시각이 없을 때만 시간 텍스트를 보조로 쓴다.
 모든 DB 조회는 동작한 날짜(포함) 이후의 일정만 서버에서 걸러 가져온다.
 """
 
 import os
 import re
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, time
 from zoneinfo import ZoneInfo
 
 from notion_client import Client as NotionClient
@@ -96,12 +97,32 @@ class HackathonEvent:
             return None
         return _to_kst_date(self.date_raw["end"] or self.date_raw["start"])
 
+    @property
+    def start_time(self) -> time | None:
+        """KST 기준 시작 시각. 일정에 시간을 넣지 않았으면 None"""
+        return _to_kst_time(self.date_raw["start"]) if self.date_raw else None
+
+    @property
+    def end_time(self) -> time | None:
+        """KST 기준 종료 시각. 종료가 없거나 시간을 넣지 않았으면 None"""
+        if not self.date_raw or not self.date_raw["end"]:
+            return None
+        return _to_kst_time(self.date_raw["end"])
+
     def signature(self) -> tuple:
         """동기화에서 바뀌었는지 비교하는 값"""
         return (
             self.title,
             self.client,
-            (self.date_raw["start"], self.date_raw["end"]) if self.date_raw else None,
+            (
+                (
+                    self.date_raw["start"],
+                    self.date_raw["end"],
+                    self.date_raw["time_zone"],
+                )
+                if self.date_raw
+                else None
+            ),
             self.status,
             self.size,
             self.duration,
@@ -116,6 +137,16 @@ def _to_kst_date(value: str) -> date:
     if parsed.tzinfo is None:
         return parsed.date()
     return parsed.astimezone(KST).date()
+
+
+def _to_kst_time(value: str) -> time | None:
+    """노션 날짜 문자열의 KST 시각. 시간을 넣지 않은 날짜면 None."""
+    if "T" not in value:
+        return None
+    parsed = datetime.fromisoformat(value)
+    if parsed.tzinfo is None:
+        return parsed.time()
+    return parsed.astimezone(KST).time()
 
 
 def _plain_text(prop: dict) -> str | None:
@@ -161,7 +192,11 @@ def parse_event(page: dict, names: PropertyNames) -> HackathonEvent:
         title=title,
         client=client,
         date_raw=(
-            {"start": date_value["start"], "end": date_value["end"]}
+            {
+                "start": date_value["start"],
+                "end": date_value["end"],
+                "time_zone": date_value.get("time_zone"),
+            }
             if date_value
             else None
         ),
@@ -187,7 +222,9 @@ def to_calendar_properties(event: HackathonEvent) -> dict:
     return {
         CALENDAR_TITLE: {"title": [{"text": {"content": event.display_name}}]},
         names.client: _text_prop(event.client),
-        names.date: {"date": event.date_raw},
+        names.date: {
+            "date": {k: v for k, v in event.date_raw.items() if k != "time_zone" or v}
+        },
         names.status: {"select": {"name": event.status} if event.status else None},
         names.size: {"number": event.size},
         names.duration: _text_prop(event.duration),

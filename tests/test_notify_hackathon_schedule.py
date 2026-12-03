@@ -79,7 +79,7 @@ class TestFormat:
             [event(size=None, duration=None)], date(2026, 12, 7)
         )
         assert "👥 미정" in text
-        assert "12월 8일(화) 미정" in text
+        assert "12월 8일(화) 시간 미정" in text
 
     def test_name_falls_back_to_client_when_hackathon_name_is_empty(self):
         text = mod.format_weekly_plan(
@@ -97,6 +97,51 @@ class TestFormat:
     def test_tomorrow_header(self):
         text = mod.format_tomorrow_reminder([event()], date(2026, 12, 8))
         assert "내일(12월 8일(화))" in text
+
+
+class TestWhen:
+    def when(self, start, end=None, duration=None):
+        return mod.fmt_when(event(start=start, end=end, duration=duration))
+
+    def test_multi_day_with_times(self):
+        text = self.when(
+            "2026-12-02T10:00:00.000+09:00", "2026-12-03T17:00:00.000+09:00"
+        )
+        assert text == "12월 2일(수) 10:00 ~ 12월 3일(목) 17:00"
+
+    def test_single_day_with_start_and_end_time(self):
+        text = self.when(
+            "2026-12-02T10:00:00.000+09:00", "2026-12-02T17:00:00.000+09:00"
+        )
+        assert text == "12월 2일(수) 10:00~17:00"
+
+    def test_single_day_with_start_time_only(self):
+        assert self.when("2026-12-02T10:00:00.000+09:00") == "12월 2일(수) 10:00"
+
+    def test_times_are_converted_to_kst(self):
+        text = self.when(
+            "2026-12-02T01:00:00.000+00:00", "2026-12-02T08:00:00.000+00:00"
+        )
+        assert text == "12월 2일(수) 10:00~17:00"
+
+    def test_naive_time_is_read_as_is(self):
+        assert self.when("2026-12-02T10:00:00.000") == "12월 2일(수) 10:00"
+
+    def test_times_win_over_the_text_note(self):
+        text = self.when("2026-12-02T10:00:00.000+09:00", duration="1박2일")
+        assert "1박2일" not in text
+
+    def test_date_only_falls_back_to_text(self):
+        assert self.when("2026-12-02", "2026-12-03", "1박2일") == (
+            "12월 2일(수) ~ 12월 3일(목) 1박2일"
+        )
+
+    def test_date_only_without_text_is_undecided(self):
+        assert self.when("2026-12-02") == "12월 2일(수) 시간 미정"
+
+    def test_start_time_with_date_only_end(self):
+        text = self.when("2026-12-02T10:00:00.000+09:00", "2026-12-03")
+        assert text == "12월 2일(수) 10:00 ~ 12월 3일(목)"
 
 
 class TestRun:

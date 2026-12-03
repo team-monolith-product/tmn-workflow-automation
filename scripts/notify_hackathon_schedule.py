@@ -44,11 +44,27 @@ def fmt_date(d: date) -> str:
     return f"{d.month}월 {d.day}일({WEEKDAYS[d.weekday()]})"
 
 
-def fmt_period(start: date, end: date) -> str:
-    """하루면 날짜 하나, 아니면 시작~종료 범위로 바꾼다."""
+def fmt_when(event: HackathonEvent) -> str:
+    """일정을 날짜·시각으로 보여준다. 시각이 없으면 시간 텍스트를 보조로 쓴다.
+
+    시각이 있으면 「12월 2일(수) 10:00 ~ 12월 3일(목) 17:00」, 하루면
+    「12월 2일(수) 10:00~17:00」이다. 시각도 텍스트도 없으면 「시간 미정」을 붙인다.
+    """
+    start, end = event.start, event.end
+    start_at, end_at = event.start_time, event.end_time
+    if start_at is None and end_at is None:
+        day = (
+            fmt_date(start) if start == end else f"{fmt_date(start)} ~ {fmt_date(end)}"
+        )
+        return f"{day} {event.duration or '시간 ' + UNDECIDED}"
     if start == end:
-        return fmt_date(start)
-    return f"{fmt_date(start)} ~ {fmt_date(end)}"
+        times = f"{start_at:%H:%M}" if start_at else ""
+        if end_at:
+            times = f"{times}~{end_at:%H:%M}"
+        return f"{fmt_date(start)} {times}".rstrip()
+    left = fmt_date(start) + (f" {start_at:%H:%M}" if start_at else "")
+    right = fmt_date(end) + (f" {end_at:%H:%M}" if end_at else "")
+    return f"{left} ~ {right}"
 
 
 def next_week_start(today: date) -> date:
@@ -72,12 +88,11 @@ def events_starting_on(events: list[HackathonEvent], day: date) -> list[Hackatho
 def _event_block(event: HackathonEvent) -> str:
     """행사 하나를 해커톤명 줄과 기관명·인원·시간 줄로 만든다."""
     size = f"{event.size}명" if event.size is not None else UNDECIDED
-    when = fmt_period(event.start, event.end)
     facts = []
     if event.client and event.client != event.display_name:
         facts.append(f"🏢 {event.client}")
     facts.append(f"👥 {size}")
-    facts.append(f"⏰ {when} {event.duration or UNDECIDED}")
+    facts.append(f"⏰ {fmt_when(event)}")
     return f"• *<{event.url}|{event.display_name}>*\n    {' · '.join(facts)}"
 
 
