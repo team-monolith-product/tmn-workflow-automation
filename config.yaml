@@ -311,14 +311,7 @@ scheduled_jobs:
       minute: 10
     business_day_only: false
 
-  # 노션 「짓다 운영 캘린더」: 리드 파이프라인을 따라가며 자체 해커톤도 직접 입력한다.
-  - name: sync_hackathon_calendar
-    module: scripts.sync_hackathon_calendar
-    function: main
-    cron:
-      minute: "5,25,45"
-    business_day_only: false
-
+  # 노션 「짓다 운영 캘린더」: 두 알림은 보내기 직전에 리드 파이프라인을 한 번 동기화한다.
   - name: post_hackathon_weekly_plan
     module: scripts.notify_hackathon_schedule
     function: post_weekly_plan

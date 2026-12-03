@@ -6,8 +6,9 @@
 
 알림에는 해커톤명(없으면 기관명), 기관명, 인원, 시간만 담는다. 캘린더 DB는
 scripts/sync_hackathon_calendar.py가 리드 파이프라인을 따라 채우고, 자체 해커톤은
-사람이 직접 입력한다. 무산·보류·취소 행사는 알리지 않고, 조회는 알림 기간의 행사만
-서버에서 걸러 읽는다.
+사람이 직접 입력한다. 알림을 보내기 직전에 한 번 동기화를 돌려 표를 최신으로 맞추고
+(--dry-run은 노션에 쓰지 않으므로 건너뛴다), 무산·보류·취소 행사는 알리지 않는다.
+조회는 알림 기간의 행사만 서버에서 걸러 읽는다.
 
 실행: python scripts/notify_hackathon_schedule.py {weekly|tomorrow} [--dry-run] [--date YYYY-MM-DD]
 """
@@ -29,6 +30,7 @@ from service.hackathon_calendar import (
     HackathonEvent,
     fetch_calendar_events,
     new_notion_client,
+    sync_leads_to_calendar,
 )
 
 load_dotenv()
@@ -119,6 +121,9 @@ def format_tomorrow_reminder(events: list[HackathonEvent], tomorrow: date) -> st
 
 def _run(mode: str, today: date, dry_run: bool) -> None:
     notion = new_notion_client()
+    if not dry_run:
+        counts = sync_leads_to_calendar(notion, today)
+        print(f"[notify_hackathon_schedule] 동기화 직후 알림 준비: {counts}")
 
     if mode == "weekly":
         week_start = next_week_start(today)

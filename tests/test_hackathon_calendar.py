@@ -140,6 +140,36 @@ class TestTimes:
         assert "time_zone" not in svc.to_calendar_properties(e)["일정"]["date"]
 
 
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("9~5시 하루", ("09:00", "17:00")),
+        ("10:00~14:00", ("10:00", "14:00")),
+        ("9:30 ~ 17:30", ("09:30", "17:30")),
+        ("오전 10시~오후 5시", ("10:00", "17:00")),
+        ("10시~14시", ("10:00", "14:00")),
+        ("9시 30분~12시", ("09:30", "12:00")),
+        ("10~2시", ("10:00", "14:00")),
+        ("오후 1~5시", ("13:00", "17:00")),
+        ("9~12시", ("09:00", "12:00")),
+        ("1일(6H)", None),
+        ("1박 2일", None),
+        ("6h", None),
+        ("3~5시", None),
+        ("18:00~09:00", None),
+        ("25:00~26:00", None),
+        ("", None),
+        (None, None),
+    ],
+)
+def test_parse_time_range(text, expected):
+    result = svc.parse_time_range(text)
+    if expected is None:
+        assert result is None
+    else:
+        assert (f"{result[0]:%H:%M}", f"{result[1]:%H:%M}") == expected
+
+
 class SyncHarness:
     def run_sync(self, leads, calendar_rows, today=TODAY):
         notion = MagicMock()
@@ -280,6 +310,67 @@ class TestSyncKeepsTimes(SyncHarness):
     def test_same_time_is_unchanged(self):
         lead = make_lead_page(start="2026-12-09T10:00:00.000+09:00")
         row = make_calendar_page(start="2026-12-09T10:00:00.000+09:00")
+        _, counts = self.run_sync([lead], [row])
+        assert counts["unchanged"] == 1
+
+
+class TestFillTimesFromNote(SyncHarness):
+    def created_date(self, **lead_kwargs):
+        notion, _ = self.run_sync([make_lead_page(**lead_kwargs)], [])
+        return notion.pages.create.call_args.kwargs["properties"]["일정"]["date"]
+
+    def test_single_day_gets_times_from_note(self):
+        date_prop = self.created_date(start="2026-12-05", duration="9~5시 하루")
+        assert date_prop == {
+            "start": "2026-12-05T09:00:00.000+09:00",
+            "end": "2026-12-05T17:00:00.000+09:00",
+            "time_zone": "Asia/Seoul",
+        }
+
+    def test_note_stays_in_the_time_column(self):
+        notion, _ = self.run_sync(
+            [make_lead_page(start="2026-12-05", duration="9~5시 하루")], []
+        )
+        props = notion.pages.create.call_args.kwargs["properties"]
+        assert props["시간"]["rich_text"][0]["text"]["content"] == "9~5시 하루"
+
+    def test_unreadable_note_leaves_date_only(self):
+        date_prop = self.created_date(start="2026-12-05", duration="1일(6H)")
+        assert date_prop == {"start": "2026-12-05", "end": None}
+
+    def test_multi_day_event_is_not_guessed(self):
+        date_prop = self.created_date(
+            start="2026-12-05", end="2026-12-06", duration="9~5시 하루"
+        )
+        assert date_prop == {"start": "2026-12-05", "end": "2026-12-06"}
+
+    def test_lead_that_already_has_times_is_left_alone(self):
+        date_prop = self.created_date(
+            start="2026-12-05T10:00:00.000+09:00", duration="9~5시 하루"
+        )
+        assert date_prop["start"] == "2026-12-05T10:00:00.000+09:00"
+        assert date_prop["end"] is None
+
+    def test_filled_row_is_stable_on_the_next_sync(self):
+        lead = make_lead_page(start="2026-12-05", duration="9~5시 하루")
+        row = make_calendar_page(
+            start="2026-12-05T09:00:00.000+09:00",
+            end="2026-12-05T17:00:00.000+09:00",
+            duration="9~5시 하루",
+        )
+        notion, counts = self.run_sync([lead], [row])
+        assert counts == {"created": 0, "updated": 0, "unchanged": 1, "removed": 0}
+        notion.pages.update.assert_not_called()
+
+    def test_row_without_times_is_updated_once_the_note_is_readable(self):
+        lead = make_lead_page(start="2026-12-05", duration="9~5시 하루")
+        row = make_calendar_page(start="2026-12-05", duration="9~5시 하루")
+        _, counts = self.run_sync([lead], [row])
+        assert counts["updated"] == 1
+
+    def test_same_instant_in_another_offset_is_not_a_change(self):
+        lead = make_lead_page(start="2026-12-05T00:00:00.000+00:00")
+        row = make_calendar_page(start="2026-12-05T09:00:00.000+09:00")
         _, counts = self.run_sync([lead], [row])
         assert counts["unchanged"] == 1
 

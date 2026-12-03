@@ -144,16 +144,54 @@ class TestWhen:
         assert text == "12월 2일(수) 10:00 ~ 12월 3일(목)"
 
 
+class TestFilledTimesShowInSlack:
+    def test_synced_note_time_reads_as_clock_times(self):
+        e = event(
+            start="2026-12-05T09:00:00.000+09:00",
+            end="2026-12-05T17:00:00.000+09:00",
+            duration="9~5시 하루",
+        )
+        text = mod.format_weekly_plan([e], date(2026, 12, 1))
+        assert "12월 5일(토) 09:00~17:00" in text
+        assert "하루" not in text
+
+
 class TestRun:
-    def run_mode(self, mode, today, events):
+    def run_mode(self, mode, today, events, dry_run=False):
+        order = []
         with (
             patch.object(mod, "new_notion_client"),
-            patch.object(mod, "fetch_calendar_events", return_value=events) as fetch,
+            patch.object(
+                mod,
+                "sync_leads_to_calendar",
+                side_effect=lambda *a, **k: order.append("sync") or {},
+            ) as sync,
+            patch.object(
+                mod,
+                "fetch_calendar_events",
+                side_effect=lambda *a, **k: order.append("fetch") or events,
+            ) as fetch,
             patch.object(mod, "WebClient") as slack,
             patch.dict("os.environ", {"SLACK_BOT_TOKEN": "x"}),
         ):
-            mod._run(mode, today, dry_run=False)
+            mod._run(mode, today, dry_run=dry_run)
+            self.sync, self.order = sync, order
             return slack.return_value.chat_postMessage, fetch
+
+    def test_sync_runs_once_right_before_reading_for_weekly(self):
+        self.run_mode("weekly", date(2026, 12, 4), [])
+        assert self.order == ["sync", "fetch"]
+        assert self.sync.call_count == 1
+        assert self.sync.call_args.args[1] == date(2026, 12, 4)
+
+    def test_sync_runs_once_right_before_reading_for_tomorrow(self):
+        self.run_mode("tomorrow", date(2026, 12, 7), [])
+        assert self.order == ["sync", "fetch"]
+
+    def test_dry_run_does_not_write_to_notion(self):
+        self.run_mode("weekly", date(2026, 12, 4), [], dry_run=True)
+        assert self.order == ["fetch"]
+        self.sync.assert_not_called()
 
     def test_tomorrow_skips_when_no_event(self):
         post, _ = self.run_mode(

@@ -6,13 +6,15 @@
 자체 해커톤(구분=자체)도 함께 둔다. 동기화는 출처 ID가 있는 구분=리드 행만 건드린다.
 
 보여주는 값은 해커톤명(없으면 기관명), 기관명, 인원, 시간뿐이다. 시간은 일정(날짜 칸)에
-「시간 포함」으로 넣은 시작·종료 시각이고, 시각이 없을 때만 시간 텍스트를 보조로 쓴다.
+「시간 포함」으로 넣은 시작·종료 시각이다. 리드의 일정에 시각이 없고 진행시간 텍스트가
+「9~5시」처럼 시작·종료 시각을 담고 있으면 동기화할 때 새 표의 일정에 시각을 채운다.
+시각을 읽을 수 없는 텍스트(「1일(6H)」 등)는 시간 텍스트로 보조 표시한다.
 모든 DB 조회는 동작한 날짜(포함) 이후의 일정만 서버에서 걸러 가져온다.
 """
 
 import os
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time
 from zoneinfo import ZoneInfo
 
@@ -116,9 +118,8 @@ class HackathonEvent:
             self.client,
             (
                 (
-                    self.date_raw["start"],
-                    self.date_raw["end"],
-                    self.date_raw["time_zone"],
+                    _normalize_when(self.date_raw["start"]),
+                    _normalize_when(self.date_raw["end"]),
                 )
                 if self.date_raw
                 else None
@@ -137,6 +138,16 @@ def _to_kst_date(value: str) -> date:
     if parsed.tzinfo is None:
         return parsed.date()
     return parsed.astimezone(KST).date()
+
+
+def _normalize_when(value: str | None) -> str | None:
+    """같은 시각이 표기만 달라도 같게 비교하도록 KST 기준 문자열로 맞춘다."""
+    if value is None or "T" not in value:
+        return value
+    parsed = datetime.fromisoformat(value)
+    if parsed.tzinfo is not None:
+        parsed = parsed.astimezone(KST).replace(tzinfo=None)
+    return parsed.isoformat(timespec="minutes")
 
 
 def _to_kst_time(value: str) -> time | None:
@@ -173,6 +184,88 @@ def _parse_size(text: str | None) -> int | None:
     """「40」「40명」「1,200명」처럼 적힌 인원에서 첫 숫자를 읽는다."""
     match = re.search(r"\d+", (text or "").replace(",", ""))
     return int(match.group()) if match else None
+
+
+_DASH = r"\s*[~\-–]\s*"
+
+
+def _hour24(hour: int, marker: str | None) -> int:
+    """오전·오후 표시를 반영한 24시간제 시."""
+    if marker == "오후" and hour < 12:
+        return hour + 12
+    if marker == "오전" and hour == 12:
+        return 0
+    return hour
+
+
+def parse_time_range(text: str | None) -> tuple[time, time] | None:
+    """「9~5시」「10:00~14:00」「오전 10시~오후 5시」에서 시작·종료 시각을 읽는다.
+
+    시작 시각을 확신할 수 없으면 None이다. 「1일(6H)」「1박 2일」처럼 길이만 있는 텍스트,
+    오전·오후 표시 없이 6시 이전에 시작하는 「3~5시」는 읽지 않는다.
+    """
+    if not text:
+        return None
+    match = re.search(rf"(\d{{1,2}}):(\d{{2}}){_DASH}(\d{{1,2}}):(\d{{2}})", text)
+    if match:
+        sh, sm, eh, em = (int(g) for g in match.groups())
+        return _valid_range(sh, sm, eh, em)
+    match = re.search(
+        rf"(오전|오후)?\s*(\d{{1,2}})\s*시(?:\s*(\d{{1,2}})\s*분)?{_DASH}"
+        rf"(오전|오후)?\s*(\d{{1,2}})\s*시(?:\s*(\d{{1,2}})\s*분)?",
+        text,
+    )
+    if match:
+        s_mark, sh, sm, e_mark, eh, em = match.groups()
+        return _resolve_hours(
+            int(sh), int(sm or 0), s_mark, int(eh), int(em or 0), e_mark
+        )
+    match = re.search(rf"(오전|오후)?\s*(\d{{1,2}}){_DASH}(\d{{1,2}})\s*시", text)
+    if match:
+        mark, sh, eh = match.groups()
+        return _resolve_hours(int(sh), 0, mark, int(eh), 0, mark)
+    return None
+
+
+def _resolve_hours(
+    sh: int, sm: int, s_mark: str | None, eh: int, em: int, e_mark: str | None
+) -> tuple[time, time] | None:
+    start_hour = _hour24(sh, s_mark)
+    end_hour = _hour24(eh, e_mark)
+    if s_mark is None and start_hour < 6:
+        return None
+    if e_mark is None and end_hour <= start_hour and end_hour + 12 < 24:
+        end_hour += 12
+    return _valid_range(start_hour, sm, end_hour, em)
+
+
+def _valid_range(sh: int, sm: int, eh: int, em: int) -> tuple[time, time] | None:
+    if not (0 <= sh < 24 and 0 <= eh < 24 and 0 <= sm < 60 and 0 <= em < 60):
+        return None
+    start, end = time(sh, sm), time(eh, em)
+    return (start, end) if end > start else None
+
+
+def fill_times_from_note(event: "HackathonEvent") -> "HackathonEvent":
+    """일정에 시각이 없는 하루짜리 행사의 진행시간 텍스트에서 시각을 읽어 일정에 채운다.
+
+    여러 날 행사, 이미 시각이 있는 일정, 시각을 읽을 수 없는 텍스트는 그대로 둔다.
+    """
+    if event.date_raw is None or event.start_time or event.end_time:
+        return event
+    if event.start != event.end:
+        return event
+    parsed = parse_time_range(event.duration)
+    if parsed is None:
+        return event
+    day = event.start.isoformat()
+    start, end = parsed
+    date_raw = {
+        "start": f"{day}T{start:%H:%M}:00.000+09:00",
+        "end": f"{day}T{end:%H:%M}:00.000+09:00",
+        "time_zone": "Asia/Seoul",
+    }
+    return replace(event, date_raw=date_raw)
 
 
 def parse_event(page: dict, names: PropertyNames) -> HackathonEvent:
@@ -412,7 +505,9 @@ def sync_leads_to_calendar(
                 notion.pages.update(page_id=current.page_id, in_trash=True)
                 counts["removed"] += 1
             continue
-        mirrored = HackathonEvent(**{**lead.__dict__, "source_id": lead.page_id})
+        mirrored = fill_times_from_note(
+            HackathonEvent(**{**lead.__dict__, "source_id": lead.page_id})
+        )
         if current is None:
             notion.pages.create(
                 parent={"type": "data_source_id", "data_source_id": calendar_id},
