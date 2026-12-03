@@ -4,26 +4,15 @@
 - post_weekly_plan: 매주 금요일, 다음 주(월~일)에 시작하는 해커톤 계획
 - post_tomorrow_reminder: 매일, 내일 시작하는 해커톤 확인 알림 (없으면 조용히 종료)
 
-알림에는 해커톤명(없으면 기관명), 기관명, 인원, 시간만 담는다. 캘린더 DB는
-scripts/sync_hackathon_calendar.py가 리드 파이프라인을 따라 채우고, 자체 해커톤은
-사람이 직접 입력한다. 알림을 보내기 직전에 한 번 동기화를 돌려 표를 최신으로 맞추고
-(--dry-run은 노션에 쓰지 않으므로 건너뛴다), 무산·보류·취소 행사는 알리지 않는다.
-조회는 알림 기간의 행사만 서버에서 걸러 읽는다.
-
-실행: python scripts/notify_hackathon_schedule.py {weekly|tomorrow} [--dry-run] [--date YYYY-MM-DD]
+알림에는 해커톤명(없으면 기관명), 기관명, 인원, 시간만 담는다. 캘린더 DB는 보내기
+직전에 한 번 리드 파이프라인을 동기화해 맞추고, 자체 해커톤은 사람이 직접 입력한다.
+무산·보류·취소 행사는 알리지 않고, 조회는 알림 기간의 행사만 서버에서 걸러 읽는다.
 """
 
-import sys
-from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).parent.parent))
-
-import argparse
 import os
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from dotenv import load_dotenv
 from slack_sdk import WebClient
 
 from service.hackathon_calendar import (
@@ -32,8 +21,6 @@ from service.hackathon_calendar import (
     new_notion_client,
     sync_leads_to_calendar,
 )
-
-load_dotenv()
 
 KST = ZoneInfo("Asia/Seoul")
 WEEKDAYS = "월화수목금토일"
@@ -119,11 +106,10 @@ def format_tomorrow_reminder(events: list[HackathonEvent], tomorrow: date) -> st
     return f"{header}\n\n" + "\n".join(_event_block(e) for e in events)
 
 
-def _run(mode: str, today: date, dry_run: bool) -> None:
+def _run(mode: str, today: date) -> None:
     notion = new_notion_client()
-    if not dry_run:
-        counts = sync_leads_to_calendar(notion, today)
-        print(f"[notify_hackathon_schedule] 동기화 직후 알림 준비: {counts}")
+    counts = sync_leads_to_calendar(notion, today)
+    print(f"[notify_hackathon_schedule] 알림 전 동기화: {counts}")
 
     if mode == "weekly":
         week_start = next_week_start(today)
@@ -142,10 +128,6 @@ def _run(mode: str, today: date, dry_run: bool) -> None:
             return
         text = format_tomorrow_reminder(events, tomorrow)
 
-    if dry_run:
-        print("==== DRY RUN ====")
-        print(text)
-        return
     slack = WebClient(token=os.environ["SLACK_BOT_TOKEN"])
     slack.chat_postMessage(channel=CHANNEL_ID, text=text, unfurl_links=False)
     print(f"[notify_hackathon_schedule] {mode}: 슬랙 전송 완료 ({len(events)}건)")
@@ -153,24 +135,9 @@ def _run(mode: str, today: date, dry_run: bool) -> None:
 
 def post_weekly_plan() -> None:
     """금요일 아침에 다음 주 해커톤 운영 계획을 올린다."""
-    _run("weekly", datetime.now(KST).date(), dry_run=False)
+    _run("weekly", datetime.now(KST).date())
 
 
 def post_tomorrow_reminder() -> None:
     """내일 시작하는 해커톤이 있으면 전날 확인 알림을 올린다."""
-    _run("tomorrow", datetime.now(KST).date(), dry_run=False)
-
-
-def main() -> None:
-    parser = argparse.ArgumentParser(description="해커톤 운영 일정 슬랙 알림")
-    parser.add_argument("mode", choices=["weekly", "tomorrow"])
-    parser.add_argument("--dry-run", action="store_true", help="슬랙 전송 없이 출력만")
-    parser.add_argument(
-        "--date", type=date.fromisoformat, help="기준일(기본: 오늘 KST)"
-    )
-    args = parser.parse_args()
-    _run(args.mode, args.date or datetime.now(KST).date(), args.dry_run)
-
-
-if __name__ == "__main__":
-    main()
+    _run("tomorrow", datetime.now(KST).date())

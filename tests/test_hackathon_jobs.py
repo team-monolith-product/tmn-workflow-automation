@@ -2,7 +2,6 @@ import importlib
 
 import pytest
 
-from scripts import sync_hackathon_calendar as sync_script
 from service.config import load_config
 
 HACKATHON_JOBS = [
@@ -31,14 +30,3 @@ def test_schedules():
 
 def test_sync_is_not_a_standalone_scheduled_job():
     assert "sync_hackathon_calendar" not in jobs_by_name()
-
-
-def test_sync_main_reports_counts(monkeypatch, capsys):
-    counts = {"created": 2, "updated": 1, "unchanged": 5, "removed": 3}
-    monkeypatch.setattr(sync_script, "new_notion_client", lambda: "client")
-    monkeypatch.setattr(sync_script, "sync_leads_to_calendar", lambda notion: counts)
-    sync_script.main()
-    out = capsys.readouterr().out
-    assert (
-        "생성 2" in out and "수정 1" in out and "변경 없음 5" in out and "제거 3" in out
-    )

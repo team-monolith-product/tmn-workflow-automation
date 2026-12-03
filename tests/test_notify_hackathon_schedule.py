@@ -157,7 +157,7 @@ class TestFilledTimesShowInSlack:
 
 
 class TestRun:
-    def run_mode(self, mode, today, events, dry_run=False):
+    def run_mode(self, mode, today, events):
         order = []
         with (
             patch.object(mod, "new_notion_client"),
@@ -174,7 +174,7 @@ class TestRun:
             patch.object(mod, "WebClient") as slack,
             patch.dict("os.environ", {"SLACK_BOT_TOKEN": "x"}),
         ):
-            mod._run(mode, today, dry_run=dry_run)
+            mod._run(mode, today)
             self.sync, self.order = sync, order
             return slack.return_value.chat_postMessage, fetch
 
@@ -187,11 +187,6 @@ class TestRun:
     def test_sync_runs_once_right_before_reading_for_tomorrow(self):
         self.run_mode("tomorrow", date(2026, 12, 7), [])
         assert self.order == ["sync", "fetch"]
-
-    def test_dry_run_does_not_write_to_notion(self):
-        self.run_mode("weekly", date(2026, 12, 4), [], dry_run=True)
-        assert self.order == ["fetch"]
-        self.sync.assert_not_called()
 
     def test_tomorrow_skips_when_no_event(self):
         post, _ = self.run_mode(
