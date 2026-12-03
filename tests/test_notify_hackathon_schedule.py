@@ -3,7 +3,7 @@ from unittest.mock import patch
 
 from scripts import notify_hackathon_schedule as mod
 from service.hackathon_calendar import CALENDAR_PROPERTIES, is_active, parse_event
-from tests.test_hackathon_calendar import make_calendar_page
+from hackathon_calendar_fixture import make_calendar_page
 
 
 def event(**kwargs):
