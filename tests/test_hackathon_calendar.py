@@ -162,6 +162,13 @@ class TestTimes:
         ("6h", None),
         ("3~5시", None),
         ("18:00~09:00", None),
+        ("1:30~5:00", None),
+        ("1:00~3:00", None),
+        ("오후 1:30~5:00", ("13:30", "17:00")),
+        ("오후 1:00~오후 5:00", ("13:00", "17:00")),
+        ("오전 5:00~9:00", ("05:00", "09:00")),
+        ("10:00~2:00", ("10:00", "14:00")),
+        ("09:00~17:00", ("09:00", "17:00")),
         ("25:00~26:00", None),
         ("", None),
         (None, None),
@@ -417,6 +424,80 @@ class TestWrittenDatePayload(SyncHarness):
         notion.pages.update.assert_not_called()
 
 
+def created(page, when):
+    page["created_time"] = when
+    return page
+
+
+class TestDuplicatedRows(SyncHarness):
+    def rows(self):
+        original = created(
+            make_calendar_page(page_id="orig"), "2026-12-01T00:00:00.000Z"
+        )
+        copy = created(
+            make_calendar_page(page_id="copy", title="내가 복제한 행"),
+            "2026-12-02T00:00:00.000Z",
+        )
+        return original, copy
+
+    @pytest.mark.parametrize("reverse", [False, True])
+    def test_only_the_oldest_row_is_synced(self, reverse):
+        rows = list(self.rows())
+        if reverse:
+            rows.reverse()
+        notion, counts = self.run_sync([make_lead_page()], rows)
+        assert counts == {"created": 0, "updated": 0, "unchanged": 1, "removed": 0}
+        notion.pages.update.assert_not_called()
+
+    def test_copy_survives_when_the_lead_is_lost(self):
+        notion, counts = self.run_sync(
+            [make_lead_page(status="무산")], list(self.rows())
+        )
+        assert counts["removed"] == 1
+        notion.pages.update.assert_called_once_with(page_id="orig", in_trash=True)
+
+
+class TestFetchByKstDate:
+    def fetch(self, rows):
+        notion = MagicMock()
+        notion.data_sources.query.return_value = {"results": rows, "has_more": False}
+        with patch.object(svc, "require_calendar_data_source_id", return_value="cal"):
+            return svc.fetch_calendar_events(
+                notion, date(2026, 12, 5), date(2026, 12, 5)
+            )
+
+    def test_early_morning_event_is_kept_by_its_kst_date(self):
+        events = self.fetch([make_calendar_page(start="2026-12-05T08:00:00.000+09:00")])
+        assert [e.start for e in events] == [date(2026, 12, 5)]
+
+    def test_neighbouring_days_are_dropped(self):
+        rows = [
+            make_calendar_page(start="2026-12-04", page_id="a"),
+            make_calendar_page(start="2026-12-06", page_id="b"),
+        ]
+        assert self.fetch(rows) == []
+
+    def test_identical_copy_is_listed_once(self):
+        rows = [
+            make_calendar_page(start="2026-12-05", page_id="a"),
+            make_calendar_page(start="2026-12-05", page_id="b"),
+        ]
+        assert len(self.fetch(rows)) == 1
+
+    def test_edited_copy_and_own_rows_are_all_listed(self):
+        rows = [
+            make_calendar_page(start="2026-12-05", page_id="a"),
+            make_calendar_page(start="2026-12-05", page_id="b", title="2부"),
+            make_calendar_page(
+                start="2026-12-05", page_id="c", source_id=None, kind="자체"
+            ),
+            make_calendar_page(
+                start="2026-12-05", page_id="d", source_id=None, kind="자체"
+            ),
+        ]
+        assert len(self.fetch(rows)) == 4
+
+
 class TestQueriesAreBoundedFromToday(SyncHarness):
     def test_sync_queries_only_from_today_inclusive(self):
         notion, _ = self.run_sync([], [], today=date(2026, 12, 10))
@@ -465,12 +546,12 @@ class TestFetchCalendarEvents:
             events = svc.fetch_calendar_events(notion, start, end)
         return notion, events
 
-    def test_bounds_query_from_window_start_inclusive_to_window_end(self):
+    def test_bounds_query_one_day_wider_than_the_window(self):
         notion, _ = self.fetch([], date(2026, 12, 7), date(2026, 12, 13))
         assert notion.data_sources.query.call_args.kwargs["filter"] == {
             "and": [
-                {"property": "일정", "date": {"on_or_after": "2026-12-07"}},
-                {"property": "일정", "date": {"on_or_before": "2026-12-13"}},
+                {"property": "일정", "date": {"on_or_after": "2026-12-06"}},
+                {"property": "일정", "date": {"on_or_before": "2026-12-14"}},
             ]
         }
 

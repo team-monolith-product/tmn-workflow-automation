@@ -15,7 +15,7 @@
 import os
 import re
 from dataclasses import dataclass, field, replace
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from notion_client import Client as NotionClient
@@ -81,6 +81,7 @@ class HackathonEvent:
     kind: str = KIND_OWN
     source_id: str | None = None
     page_id: str | None = field(default=None, compare=False)
+    created_time: str | None = field(default=None, compare=False)
 
     @property
     def display_name(self) -> str:
@@ -215,7 +216,7 @@ def parse_time_range(text: str | None) -> tuple[time, time] | None:
     """「9~5시」「10:00~14:00」「오전 10시~오후 5시」에서 시작·종료 시각을 읽는다.
 
     시작 시각을 확신할 수 없으면 None이다. 「1일(6H)」「1박 2일」처럼 길이만 있는 텍스트,
-    오전·오후 표시 없이 6시 이전에 시작하는 「3~5시」는 읽지 않는다.
+    오전·오후 표시 없이 6시 이전에 시작하는 「3~5시」「1:30~5:00」은 읽지 않는다.
 
     Args:
         text: 진행시간 텍스트
@@ -225,10 +226,13 @@ def parse_time_range(text: str | None) -> tuple[time, time] | None:
     """
     if not text:
         return None
-    match = re.search(rf"(\d{{1,2}}):(\d{{2}}){_DASH}(\d{{1,2}}):(\d{{2}})", text)
+    match = re.search(
+        rf"(오전|오후)?\s*(\d{{1,2}}):(\d{{2}}){_DASH}(오전|오후)?\s*(\d{{1,2}}):(\d{{2}})",
+        text,
+    )
     if match:
-        sh, sm, eh, em = (int(g) for g in match.groups())
-        return _valid_range(sh, sm, eh, em)
+        s_mark, sh, sm, e_mark, eh, em = match.groups()
+        return _resolve_hours(int(sh), int(sm), s_mark, int(eh), int(em), e_mark)
     match = re.search(
         rf"(오전|오후)?\s*(\d{{1,2}})\s*시(?!간)(?:\s*(\d{{1,2}})\s*분)?{_DASH}"
         rf"(오전|오후)?\s*(\d{{1,2}})\s*시(?!간)(?:\s*(\d{{1,2}})\s*분)?",
@@ -253,7 +257,13 @@ def _resolve_hours(
     end_hour = _hour24(eh, e_mark)
     if s_mark is None and start_hour < 6:
         return None
-    if e_mark is None and end_hour <= start_hour and end_hour + 12 < 24:
+    afternoon_end = start_hour <= 12 or s_mark == "오후"
+    if (
+        e_mark is None
+        and afternoon_end
+        and end_hour <= start_hour
+        and end_hour + 12 < 24
+    ):
         end_hour += 12
     return _valid_range(start_hour, sm, end_hour, em)
 
@@ -334,6 +344,7 @@ def parse_event(page: dict, names: PropertyNames) -> HackathonEvent:
         kind=(_plain_text(kind_prop) or KIND_OWN) if kind_prop else KIND_LEAD,
         source_id=_plain_text(source_prop) if source_prop else page["id"],
         page_id=page["id"],
+        created_time=page.get("created_time"),
     )
 
 
@@ -528,6 +539,8 @@ def sync_leads_to_calendar(
     해커톤명은 리드 카드 제목(기관명) 그대로 쓴다. 리드 DB와 캘린더 DB 모두 today
     이후 일정만 서버에서 걸러 읽고, 지난 행사는 읽지도 건드리지도 않는다.
     리드 DB는 읽기만 하며 구분=자체 행과 출처 ID가 없는 행은 건드리지 않는다.
+    사람이 리드 행을 복제해 출처 ID가 겹치면 가장 먼저 만든 행만 동기화하고
+    나머지는 건드리지 않는다.
     조회 범위의 리드 결과에 더는 없거나 무산·보류가 된 리드의 행은 휴지통으로
     보낸다(노션 휴지통에서 복구 가능).
 
@@ -553,7 +566,10 @@ def sync_leads_to_calendar(
         },
     ):
         row = parse_event(page, CALENDAR_PROPERTIES)
-        if row.source_id:
+        if not row.source_id:
+            continue
+        kept = existing.get(row.source_id)
+        if kept is None or (row.created_time or "") < (kept.created_time or ""):
             existing[row.source_id] = row
 
     counts = {"created": 0, "updated": 0, "unchanged": 0, "removed": 0}
@@ -601,10 +617,12 @@ def sync_leads_to_calendar(
 def fetch_calendar_events(
     notion: NotionClient, window_start: date, window_end: date
 ) -> list[HackathonEvent]:
-    """시작일이 [window_start, window_end]인 알림 대상 행사만 캘린더 DB에서 가져온다.
+    """KST 시작일이 [window_start, window_end]인 알림 대상 행사만 캘린더 DB에서 가져온다.
 
-    시작일 하한(window_start 포함)과 상한을 모두 서버에서 걸어 그 밖의 행은 읽지 않는다.
-    window_start는 호출 날짜 이후여야 한다.
+    노션의 날짜 필터가 시각 있는 일정을 어느 시간대 날짜로 비교하는지에 기대지 않도록
+    서버에서는 앞뒤로 하루씩 넓혀 거르고, KST 시작일로 다시 거른다. window_start가
+    호출 날짜 다음 날 이후이면 서버 조회 하한도 호출 날짜 이후다. 같은 리드에서 온
+    행이 일정과 이름까지 같게 복제돼 있으면 한 번만 돌려준다.
 
     Args:
         notion: 노션 클라이언트
@@ -616,18 +634,29 @@ def fetch_calendar_events(
     """
     calendar_id = require_calendar_data_source_id(notion)
     date_property = CALENDAR_PROPERTIES.date
+    one_day = timedelta(days=1)
     pages = _iter_pages(
         notion,
         calendar_id,
         filter={
             "and": [
-                _from_date_filter(date_property, window_start),
+                _from_date_filter(date_property, window_start - one_day),
                 {
                     "property": date_property,
-                    "date": {"on_or_before": window_end.isoformat()},
+                    "date": {"on_or_before": (window_end + one_day).isoformat()},
                 },
             ]
         },
     )
-    events = (parse_event(page, CALENDAR_PROPERTIES) for page in pages)
-    return [e for e in events if is_active(e)]
+    events = {}
+    for page in pages:
+        event = parse_event(page, CALENDAR_PROPERTIES)
+        if not is_active(event) or not window_start <= event.start <= window_end:
+            continue
+        key = (
+            (event.source_id, event.signature()[2], event.display_name)
+            if event.source_id
+            else event.page_id
+        )
+        events.setdefault(key, event)
+    return list(events.values())
