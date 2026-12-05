@@ -183,3 +183,12 @@ def test_stale_helm_commit_can_be_retried(release):
     with pytest.raises(HTTPException) as result:
         run()
     assert result.value.status_code == 409
+
+
+def test_development_target_is_not_published_to_another_branch(release):
+    run, _, helm, _, files = release
+    policy = json.loads(files["policy"])
+    policy[0]["branches"] = ["develop"]
+    files["policy"] = json.dumps(policy)
+    assert run() == "not-configured"
+    helm.requester.graphql_query.assert_not_called()
