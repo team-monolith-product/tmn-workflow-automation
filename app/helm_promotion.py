@@ -4,7 +4,7 @@ import hashlib
 import json
 import re
 from contextlib import contextmanager
-from typing import Literal
+from typing import Annotated, Literal
 
 import jwt
 import yaml
@@ -14,7 +14,6 @@ from github import (
     Github,
     GithubException,
     GithubIntegration,
-    UnknownObjectException,
 )
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -38,7 +37,20 @@ class Build(BaseModel):
     helm_repository: str = Field(pattern=r"^[a-z0-9][a-z0-9-]*-helm$", max_length=100)
     tag: str = Field(pattern=r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$")
     digest: str = Field(pattern=r"^sha256:[a-f0-9]{64}$")
-    images: list[str] = Field(min_length=1, max_length=8)
+    branches: list[Literal["main", "develop"]] = Field(min_length=1, max_length=2)
+    files: list[
+        Annotated[
+            str,
+            Field(
+                pattern=r"^(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*\.ya?ml$",
+                max_length=256,
+            ),
+        ]
+    ] = Field(min_length=1, max_length=64)
+    field: str = Field(
+        pattern=r"^(?:[A-Za-z0-9_-]+\.)*(?:image|images\.[A-Za-z0-9_-]+)\.tag$",
+        max_length=160,
+    )
 
 
 def identify(token: str, body: bytes) -> dict:
@@ -68,8 +80,6 @@ def identify(token: str, body: bytes) -> dict:
                     "event_name",
                     "runner_environment",
                     "environment",
-                    "run_number",
-                    "run_attempt",
                 ]
             },
         )
@@ -96,10 +106,7 @@ def identify(token: str, body: bytes) -> dict:
             re.fullmatch(r"[0-9a-f]{40}", claims[k])
             for k in ("sha", "job_workflow_sha")
         )
-        and all(
-            re.fullmatch(r"[1-9][0-9]{0,19}", str(claims[k]))
-            for k in ("repository_id", "run_number", "run_attempt")
-        )
+        and re.fullmatch(r"[1-9][0-9]{0,19}", claims["repository_id"])
         and re.fullmatch(
             re.escape(repository)
             + r"/\.github/workflows/[\w.-]+\.ya?ml@"
@@ -120,16 +127,6 @@ def repository_access(name: str, access: str):
         yield git.get_repo(OWNER + "/" + name)
 
 
-class Target(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    file: str = Field(
-        pattern=r"^(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*\.ya?ml$"
-    )
-    field: str = Field(pattern=r"^(?:[A-Za-z0-9_-]+\.)+tag$")
-    image: str = Field(min_length=1, max_length=300)
-    branches: set[Literal["main", "develop"]] = {"main", "develop"}
-
-
 def update_value(text: str, field: str, value: str) -> str:
     root = yaml.compose(text, Loader=yaml.SafeLoader)
     node = root
@@ -147,6 +144,15 @@ def update_value(text: str, field: str, value: str) -> str:
         node = children[0]
     if not isinstance(node, yaml.ScalarNode):
         raise ValueError("배포 태그가 스칼라가 아닙니다.")
+    stamp = r"(\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2})@sha256:[0-9a-f]{64}$"
+    current = re.search(stamp, node.value)
+    incoming = re.search(stamp, value)
+    if node.value == value:
+        return text
+    if current and incoming and current[1] >= incoming[1]:
+        raise HTTPException(
+            422, "이미 배포된 이미지보다 새로운 빌드 태그가 필요합니다."
+        )
     start, end = node.start_mark.index, node.end_mark.index
     expected = yaml.safe_load(text)
     parent = expected
@@ -166,43 +172,23 @@ def read(repo, path, revision):
     return f.decoded_content.decode("utf-8")
 
 
-def release_branch(source, helm, branch, policy_path, state_path, claims, build):
+def release_branch(source, helm, branch, claims, build):
     head = helm.get_branch(branch).commit.sha
-    policy_head = head if branch == "main" else helm.get_branch("main").commit.sha
-    try:
-        targets = [
-            Target.model_validate(t)
-            for t in json.loads(read(helm, policy_path, policy_head))
-        ]
-    except UnknownObjectException as error:
-        raise HTTPException(403, "대상 Helm 저장소에 배포 설정이 없습니다.") from error
-    if not targets or {t.image + ":" + build.tag for t in targets} != set(build.images):
-        raise HTTPException(403, "빌드 이미지와 Helm 배포 설정이 일치하지 않습니다.")
-    targets = [target for target in targets if branch in target.branches]
-    if not targets:
-        return "not-configured"
-    sequence = [int(claims["run_number"]), int(claims["run_attempt"])]
-    try:
-        previous = json.loads(read(helm, state_path, head))
-    except UnknownObjectException:
-        previous = None
-    if previous and previous["sequence"] >= sequence:
-        if previous["sequence"] == sequence and previous["digest"] != build.digest:
-            raise HTTPException(409, "같은 빌드에 다른 이미지가 제출되었습니다.")
-        return "already-processed"
     files = {}
-    for t in targets:
-        original = files[t.file] if t.file in files else read(helm, t.file, head)
-        files[t.file] = update_value(original, t.field, build.tag + "@" + build.digest)
-    files[state_path] = (
-        json.dumps(
-            {"sequence": sequence, "sha": claims["sha"], "digest": build.digest},
-            indent=2,
-        )
-        + "\n"
-    )
+    for path in dict.fromkeys(build.files):
+        if "templates" in path.split("/") or path.rsplit("/", 1)[-1] in {
+            "Chart.yaml",
+            "Chart.yml",
+        }:
+            raise HTTPException(422, "Helm 값 파일만 변경할 수 있습니다.")
+        original = read(helm, path, head)
+        updated = update_value(original, build.field, build.tag + "@" + build.digest)
+        if updated != original:
+            files[path] = updated
     if source.get_branch(claims["ref"].split("/")[-1]).commit.sha != claims["sha"]:
         return "superseded"
+    if not files:
+        return "already-processed"
     args = {
         "branch": {"repositoryNameWithOwner": helm.full_name, "branchName": branch},
         "expectedHeadOid": head,
@@ -235,24 +221,13 @@ def promote(token: str, body: bytes, build: Build) -> dict:
                 raise HTTPException(
                     403, "검증된 공용 빌드와 실행된 워크플로가 다릅니다."
                 )
-    branch = claims["ref"].split("/")[-1]
-    filename = claims["workflow_ref"].split("@")[0].split("/")[-1]
-    key = f"{claims['repository_id']}/{branch}/{filename}.json"
     with repository_access(claims["repository"].split("/")[1], "read") as source:
         if str(source.id) != claims["repository_id"]:
             raise HTTPException(403, "소스 저장소 ID가 일치하지 않습니다.")
         with repository_access(build.helm_repository, "write") as helm:
             return {
-                ref: release_branch(
-                    source,
-                    helm,
-                    ref,
-                    ".github/helm-releases/" + key,
-                    ".github/helm-release-state/" + key,
-                    claims,
-                    build,
-                )
-                for ref in (["develop", "main"] if branch == "develop" else ["main"])
+                ref: release_branch(source, helm, ref, claims, build)
+                for ref in dict.fromkeys(build.branches)
             }
 
 

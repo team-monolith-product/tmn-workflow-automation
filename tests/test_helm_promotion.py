@@ -1,6 +1,5 @@
 import base64
 import hashlib
-import json
 import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -9,7 +8,7 @@ import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi import HTTPException
-from github import UnknownObjectException
+from pydantic import ValidationError
 
 from app import helm_promotion as hp
 
@@ -84,18 +83,12 @@ def release(claims):
         {},
         {"data": {"createCommitOnBranch": {"commit": {"oid": "new-head"}}}},
     )
-    image = "registry.example/game"
-    files = {
-        "policy": json.dumps(
-            [{"file": "game/prd.yaml", "field": "image.tag", "image": image}]
-        ),
-        "game/prd.yaml": "image:\n  tag: old\n  policy: Always\n",
-    }
+    files = {"game/prd.yaml": "image:\n  tag: old\n  policy: Always\n"}
 
     def read(path, ref):
         assert ref == "b" * 40
         if path not in files:
-            raise UnknownObjectException(404, {}, {})
+            raise AssertionError("Unexpected Helm file read: " + path)
         return SimpleNamespace(type="file", decoded_content=files[path].encode())
 
     helm.get_contents.side_effect = read
@@ -103,16 +96,18 @@ def release(claims):
         helm_repository="service-helm",
         tag="version",
         digest="sha256:" + "e" * 64,
-        images=[image + ":version"],
+        files=["game/prd.yaml"],
+        field="image.tag",
+        branches=["main"],
     )
 
     def run():
-        return hp.release_branch(source, helm, "main", "policy", "state", claims, build)
+        return hp.release_branch(source, helm, "main", claims, build)
 
     return run, source, helm, build, files
 
 
-def test_commit_contains_only_owner_selected_tag_and_sequence(release):
+def test_commit_changes_only_requested_image_tag(release):
     run, _, helm, build, _ = release
     assert run() == "new-head"
     _, variables = helm.requester.graphql_query.call_args.args
@@ -122,46 +117,63 @@ def test_commit_contains_only_owner_selected_tag_and_sequence(release):
         f["path"]: base64.b64decode(f["contents"]).decode()
         for f in args["fileChanges"]["additions"]
     }
-    assert set(data) == {"game/prd.yaml", "state"}
+    assert set(data) == {"game/prd.yaml"}
     assert (
         data["game/prd.yaml"]
         == f'image:\n  tag: "version@{build.digest}"\n  policy: Always\n'
     )
-    assert json.loads(data["state"])["sequence"] == [8, 1]
+
+
+def test_stale_source_commit_is_not_published(release):
+    run, source, helm, _, _ = release
+    source.get_branch.return_value.commit.sha = "c" * 40
+    assert run() == "superseded"
+    helm.requester.graphql_query.assert_not_called()
+
+
+def test_retry_keeps_identical_digest_without_new_commit(release):
+    run, _, helm, build, files = release
+    files["game/prd.yaml"] = f"image:\n  tag: {build.tag}@{build.digest}\n"
+    assert run() == "already-processed"
+    helm.requester.graphql_query.assert_not_called()
+
+
+@pytest.mark.parametrize("previous", ["2026-12-01T00-00-00", "2026-12-02T00-00-00"])
+def test_older_or_ambiguous_build_does_not_overwrite_deployment(release, previous):
+    run, _, helm, build, files = release
+    build.tag = "2026-12-01T00-00-00"
+    files["game/prd.yaml"] = f"image:\n  tag: worker-{previous}@sha256:{'f'*64}\n"
+    with pytest.raises(HTTPException) as result:
+        run()
+    assert result.value.status_code == 422
+    helm.requester.graphql_query.assert_not_called()
 
 
 @pytest.mark.parametrize(
-    "case",
+    "key,value",
     [
-        "source-moved",
-        "retry",
-        "old-run",
-        "wrong-image",
-        "missing-policy",
-        "another-digest",
+        ("files", ["../other.yaml"]),
+        ("files", [".github/workflows/release.yaml"]),
+        ("field", "env.secret.tag"),
+        ("field", "image.repository"),
+        ("branches", ["other"]),
+        ("files", []),
+        ("helm_repository", "another-org/other-helm"),
     ],
 )
-def test_rejects_or_skips_without_writing(release, case):
-    run, source, helm, build, files = release
-    if case == "source-moved":
-        source.get_branch.return_value.commit.sha = "c" * 40
-    elif case == "wrong-image":
-        build.images = ["other:tag"]
-    elif case == "missing-policy":
-        del files["policy"]
-    else:
-        files["state"] = json.dumps(
-            {
-                "sequence": [9 if case == "old-run" else 8, 1],
-                "digest": "other" if case == "another-digest" else build.digest,
-            }
-        )
-    if case in {"source-moved", "retry", "old-run"}:
-        assert run() in {"already-processed", "superseded"}
-    else:
-        with pytest.raises(HTTPException):
-            run()
-    helm.requester.graphql_query.assert_not_called()
+def test_request_rejects_invalid_destination(release, key, value):
+    _, _, _, build, _ = release
+    with pytest.raises(ValidationError):
+        hp.Build.model_validate({**build.model_dump(), key: value})
+
+
+@pytest.mark.parametrize("path", ["game/templates/image.yaml", "game/Chart.yaml"])
+def test_rejects_chart_templates_and_metadata(release, path):
+    run, _, helm, build, _ = release
+    build.files = [path]
+    with pytest.raises(HTTPException):
+        run()
+    helm.get_contents.assert_not_called()
 
 
 def test_yaml_alias_cannot_change_another_image_field():
@@ -183,12 +195,3 @@ def test_stale_helm_commit_can_be_retried(release):
     with pytest.raises(HTTPException) as result:
         run()
     assert result.value.status_code == 409
-
-
-def test_development_target_is_not_published_to_another_branch(release):
-    run, _, helm, _, files = release
-    policy = json.loads(files["policy"])
-    policy[0]["branches"] = ["develop"]
-    files["policy"] = json.dumps(policy)
-    assert run() == "not-configured"
-    helm.requester.graphql_query.assert_not_called()
