@@ -8,6 +8,16 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: local-test
+        ports:
+          - 5432:5432
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      PR_SECURITY_TEST_DSN: postgresql://postgres:local-test@localhost:5432/postgres
     steps:
       - uses: actions/checkout@v4
       - name: Set up Python

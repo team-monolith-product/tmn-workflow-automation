@@ -20,6 +20,7 @@ import uvicorn
 from app.common import notion_page_to_markdown
 from app.github_ci import router as github_ci_router
 from app.github_deploy import router as github_deploy_router
+from app.pr_security import run_worker
 from app.knowledge_mcp import (
     build_mcp as build_knowledge_mcp,
     build_mcp_app as build_knowledge_mcp_app,
@@ -103,7 +104,13 @@ async def lifespan(_app: FastAPI):
         knowledge_mcp.session_manager.run(),
         operations_task_mcp.session_manager.run(),
     ):
-        yield
+        workers = [asyncio.create_task(run_worker()) for _ in range(4)]
+        try:
+            yield
+        finally:
+            for worker in workers:
+                worker.cancel()
+            await asyncio.gather(*workers, return_exceptions=True)
 
 
 app = FastAPI(

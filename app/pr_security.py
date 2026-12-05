@@ -1,0 +1,501 @@
+import asyncio
+import json
+import logging
+import re
+from typing import Any
+
+from github import Auth, Github, GithubIntegration, UnknownObjectException
+
+from service.db import connect
+from service.pr_security_git import get_security_diff
+from service.pr_security_review import ReviewUnavailable, review
+from service.review_budget import BudgetExhausted, ReviewBudget
+
+REVIEW_COMMAND = "/security-review"
+CHECK = "보안 검사"
+REQUEST_TITLE = "검사 요청 필요"
+REQUEST_ACTION = {
+    "label": "보안 검사 실행",
+    "description": "현재 PR 커밋을 Terra로 검사합니다.",
+    "identifier": "request_security_review",
+}
+REQUEST_HELP = (
+    f"병합할 준비가 되면 **보안 검사 실행**을 누르세요. CLI에서는 PR 댓글 `{REVIEW_COMMAND}`로도 요청할 수 있습니다. "
+    "개발 배포는 `/deploy`로 요청하세요."
+)
+LOG = logging.getLogger(__name__)
+IDENTITY = "id=%(id)s"
+AI_PASS = "AI 통과"
+PEER_PASS = "동료 승인"
+NEEDS_PEER = "작성자 외 1명의 최신 커밋 승인이 필요합니다."
+
+
+def enqueue(
+    repository: str,
+    pr: int,
+    base: str,
+    head: str,
+    installation: int,
+    comment: int,
+    command: str,
+) -> None:
+    if (
+        not re.fullmatch(r"team-monolith-product/[\w.-]+", repository)
+        or not all(re.fullmatch(r"[0-9a-f]{40}", value) for value in (base, head))
+        or any(
+            type(value) is not int or value <= 0
+            for value in (installation, pr, comment)
+        )
+        or command not in {"review", "deploy"}
+    ):
+        raise ValueError("Invalid PR security request")
+    with connect() as db:
+        db.execute(
+            "INSERT INTO pr_security_job(repository,pr,base_sha,head_sha,installation,comment_id,command) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(repository,comment_id) DO NOTHING",
+            (repository, pr, base, head, installation, comment, command),
+        )
+
+
+def prepare_review(
+    repository,
+    number,
+    installation,
+    *,
+    comment_id=None,
+    button_id=None,
+    replace_id=None,
+    actor=None,
+):
+    token = authenticated(
+        installation, repository, {"checks": "write", "pull_requests": "read"}
+    )
+    with Github(auth=Auth.Token(token), timeout=12) as github, connect() as db:
+        db.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended(%s,1))",
+            (json.dumps([repository, number]),),
+        )
+        repo = github.get_repo(repository, lazy=True)
+        if (button_id is not None or comment_id is not None) and not may_request(
+            repo, actor
+        ):
+            return False
+        pr = repo.get_pull(number)
+        if pr.state != "open":
+            return False
+        row = db.execute(
+            "SELECT check_id FROM pr_security_prompt WHERE repository=%s AND pr=%s "
+            "AND installation=%s AND head_sha=%s AND base_ref=%s",
+            (repository, number, installation, pr.head.sha, pr.base.ref),
+        ).fetchone()
+        if button_id is not None and (not row or row["check_id"] != button_id):
+            return False
+        if row and row["check_id"] != replace_id:
+            check_id = row["check_id"]
+        else:
+            check = repo.create_check_run(
+                name=CHECK,
+                head_sha=pr.head.sha,
+                status="completed",
+                conclusion="action_required",
+                output={"title": REQUEST_TITLE, "summary": REQUEST_HELP},
+                actions=[REQUEST_ACTION],
+            )
+            check_id = check.id
+            db.execute(
+                "INSERT INTO pr_security_prompt(repository,pr,head_sha,base_ref,installation,check_id) "
+                "VALUES (%s,%s,%s,%s,%s,%s) ON CONFLICT(repository,pr) DO UPDATE SET "
+                "head_sha=excluded.head_sha,base_ref=excluded.base_ref,installation=excluded.installation,check_id=excluded.check_id",
+                (repository, number, pr.head.sha, pr.base.ref, installation, check_id),
+            )
+        if button_id is None and comment_id is None:
+            return True
+        used = db.execute(
+            "SELECT 1 FROM pr_security_job WHERE check_id=%s", (check_id,)
+        ).fetchone()
+        if used and button_id is not None:
+            return True
+        db.execute(
+            "INSERT INTO pr_security_job(repository,pr,base_sha,head_sha,base_ref,installation,comment_id,command,check_id) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s,'review',%s) ON CONFLICT DO NOTHING",
+            (
+                repository,
+                number,
+                pr.base.sha,
+                pr.head.sha,
+                pr.base.ref,
+                installation,
+                comment_id,
+                None if used else check_id,
+            ),
+        )
+        return True
+
+
+def request_check_action(payload):
+    if (
+        payload.get("requested_action", {}).get("identifier")
+        != REQUEST_ACTION["identifier"]
+    ):
+        return False
+    repository = payload["repository"]["full_name"]
+    check = payload["check_run"]
+    if check["name"] != CHECK or not re.fullmatch(
+        r"team-monolith-product/[\w.-]+", repository
+    ):
+        return False
+    installation = payload["installation"]["id"]
+    with connect() as db:
+        row = db.execute(
+            "SELECT pr FROM pr_security_prompt WHERE repository=%s AND installation=%s AND check_id=%s AND head_sha=%s",
+            (repository, installation, check["id"], check["head_sha"]),
+        ).fetchone()
+    return bool(
+        row
+        and prepare_review(
+            repository,
+            row["pr"],
+            installation,
+            button_id=check["id"],
+            actor=payload["sender"]["login"],
+        )
+    )
+
+
+def refresh_requested_checks(event: str, payload: dict[str, Any]) -> bool:
+    if event == "check_run" and payload.get("action") == "requested_action":
+        return request_check_action(payload)
+    review_event = event == "pull_request_review" and payload.get("action") in {
+        "submitted",
+        "dismissed",
+    }
+    base_changed = (
+        event == "pull_request"
+        and payload.get("action") == "edited"
+        and "base" in payload.get("changes", {})
+    )
+    notice = event == "pull_request" and payload.get("action") in {
+        "opened",
+        "reopened",
+        "synchronize",
+    }
+    if not (notice or review_event or base_changed):
+        return False
+    repository = payload["repository"]["full_name"]
+    if not re.fullmatch(r"team-monolith-product/[\w.-]+", repository):
+        return False
+    pr = payload["pull_request"]
+    if notice or base_changed:
+        prepare_review(repository, pr["number"], payload["installation"]["id"])
+        if notice:
+            return True
+    with connect() as db:
+        changed = db.execute(
+            "UPDATE pr_security_job SET dirty=true, next_run=now(), generation=generation+1 "
+            "WHERE active AND repository=%s AND pr=%s AND head_sha=%s AND installation=%s",
+            (
+                repository,
+                pr["number"],
+                pr["head"]["sha"],
+                payload["installation"]["id"],
+            ),
+        )
+        return changed.rowcount > 0
+
+
+def authenticated(installation, repository, permissions):
+    from app.github_deploy import app_auth, installation_token
+
+    with GithubIntegration(auth=app_auth(), timeout=12) as app:
+        return installation_token(app, installation, repository, permissions)
+
+
+def may_request(repo, actor):
+    return bool(actor) and repo.get_collaborator_permission(actor) in {
+        "write",
+        "maintain",
+        "admin",
+    }
+
+
+def queue_request(installation: int, inputs: dict[str, str]) -> None:
+    from app.github_deploy import report_failure
+
+    repository = inputs["repository"]
+    number = int(inputs["issue_number"])
+    deploy = inputs["command"] == "deploy"
+    if not deploy:
+        prepare_review(
+            repository,
+            number,
+            installation,
+            comment_id=int(inputs["comment_id"]),
+            actor=inputs["actor"],
+        )
+        return
+    permissions = {"pull_requests": "read", "contents": "read"}
+    token = authenticated(installation, repository, permissions)
+    with Github(auth=Auth.Token(token), timeout=12) as github:
+        repo = github.get_repo(repository, lazy=True)
+        if not may_request(repo, inputs["actor"]):
+            return
+        pr = repo.get_pull(number)
+        if pr.state != "open":
+            return
+        try:
+            base = repo.get_branch("develop").commit.sha
+        except UnknownObjectException as error:
+            if error.status != 404:
+                raise
+            report_failure(
+                installation, inputs, "couldn't find remote ref refs/heads/develop"
+            )
+            return
+        enqueue(
+            repository,
+            number,
+            base,
+            pr.head.sha,
+            installation,
+            int(inputs["comment_id"]),
+            inputs["command"],
+        )
+
+
+def has_approval(pr) -> bool:
+    states = {}
+    for entry in pr.get_reviews():
+        if (
+            entry.commit_id == pr.head.sha
+            and entry.user is not None
+            and entry.user.type == "User"
+            and entry.user.id != pr.user.id
+            and entry.state in {"APPROVED", "CHANGES_REQUESTED", "DISMISSED"}
+        ):
+            states[entry.user.login] = entry.state
+    return any(
+        state == "APPROVED"
+        and pr.base.repo.get_collaborator_permission(login)
+        in {"write", "maintain", "admin"}
+        for login, state in states.items()
+    )
+
+
+def update_job(job, changes: str, **values):
+    with connect() as db:
+        db.execute(
+            "UPDATE pr_security_job SET " + changes + " WHERE " + IDENTITY,
+            {**job, **values},
+        )
+
+
+def complete(job, *, active: bool):
+    update_job(
+        job,
+        "active=%(active)s,dirty=(%(active)s AND generation<>%(generation)s),next_run=now(),attempts=0",
+        active=active,
+    )
+
+
+def judge(job, token):
+    try:
+        diff = get_security_diff(
+            job["repository"], job["base_sha"], job["head_sha"], token
+        )
+        return review(job["head_sha"], diff, "", ReviewBudget()).model_dump()
+    except (ReviewUnavailable, BudgetExhausted) as error:
+        return {"verdict": "unavailable", "reason": str(error)}
+    except Exception:
+        if job["attempts"] < 1:
+            raise
+        LOG.exception("Terra review failed for %s#%s", job["repository"], job["pr"])
+        return {
+            "verdict": "unavailable",
+            "reason": "재시도 후에도 AI 판정을 완료하지 못했습니다.",
+        }
+
+
+def outstanding_hold(repo, job, check_id):
+    with connect() as db:
+        earlier = db.execute(
+            "SELECT check_id FROM pr_security_job WHERE repository=%(repository)s "
+            "AND pr=%(pr)s AND base_sha=%(base_sha)s AND head_sha=%(head_sha)s "
+            "AND check_id <> %(current)s ORDER BY check_id DESC",
+            {**job, "current": check_id},
+        ).fetchall()
+    for row in earlier:
+        check = repo.get_check_run(row["check_id"])
+        if check.status == "completed" and check.output.title in {
+            NEEDS_PEER,
+            PEER_PASS,
+        }:
+            return check.output.summary
+    return None
+
+
+def process(job) -> None:
+    from app.github_deploy import execute
+
+    repository = job["repository"]
+    deploy = job["command"] == "deploy"
+    token = authenticated(
+        job["installation"],
+        repository,
+        {"contents": "read", "checks": "write", "pull_requests": "read"},
+    )
+    with Github(auth=Auth.Token(token), timeout=15) as github:
+        repo = github.get_repo(repository, lazy=True)
+
+        def current():
+            pr = repo.get_pull(job["pr"])
+            if pr.state != "open" or pr.head.sha != job["head_sha"]:
+                return None
+            if job["base_ref"] is not None and job["base_ref"] != pr.base.ref:
+                return None
+            try:
+                base = repo.get_branch("develop").commit.sha if deploy else pr.base.sha
+            except UnknownObjectException as error:
+                if error.status != 404:
+                    raise
+                return None
+            return pr if base == job["base_sha"] else None
+
+        check = repo.get_check_run(job["check_id"]) if job["check_id"] else None
+
+        def cancel():
+            if check is not None:
+                check.edit(
+                    status="completed",
+                    conclusion="cancelled",
+                    output={
+                        "title": "검사 대상이 변경되었습니다.",
+                        "summary": "현재 커밋에 새 검사 요청이 필요합니다.",
+                    },
+                )
+            if not deploy and check is not None:
+                prepare_review(
+                    repository, job["pr"], job["installation"], replace_id=check.id
+                )
+            complete(job, active=False)
+
+        if current() is None:
+            cancel()
+            return
+        if check is None:
+            check = repo.create_check_run(
+                name="Deploy security review" if deploy else CHECK,
+                head_sha=job["head_sha"],
+                status="in_progress",
+                external_id=f"{job['pr']}/{job['comment_id']}/{job['base_sha']}/{job['head_sha']}",
+            )
+            update_job(job, "check_id=%(cid)s", cid=check.id)
+
+        waiting = check.status == "completed" and check.output.title == REQUEST_TITLE
+        if waiting:
+            check.edit(
+                status="in_progress",
+                actions=[],
+                output={
+                    "title": "검사 중",
+                    "summary": "Terra가 현재 커밋을 검토하고 있습니다.",
+                },
+            )
+
+        if check.status == "completed" and not waiting:
+            title = check.output.title
+            summary = check.output.summary
+            if title not in {AI_PASS, PEER_PASS, NEEDS_PEER}:
+                cancel()
+                return
+            passed = title == AI_PASS
+        else:
+            result = judge(job, token)
+            passed = result["verdict"] == "pass"
+            summary = (
+                result.get("reason")
+                or "\n".join(
+                    f"{f['file']}:{f['line']} — {f['impact']}"
+                    for f in result.get("findings", [])
+                )
+                or "Terra가 변경을 검토했습니다."
+            )
+
+            if passed:
+                prior = outstanding_hold(repo, job, check.id)
+                if prior is not None:
+                    passed = False
+                    summary = prior
+
+        pr = current()
+        if pr is None:
+            cancel()
+            return
+        approved = not passed and has_approval(pr)
+        title = AI_PASS if passed else PEER_PASS if approved else NEEDS_PEER
+        if check.status != "completed" or check.output.title != title:
+            check.edit(
+                status="completed",
+                conclusion="success" if passed or approved else "action_required",
+                output={"title": title, "summary": summary[:60000]},
+                actions=[],
+            )
+
+        if deploy and (passed or approved):
+            execute(
+                job["installation"],
+                {
+                    "repository": repository,
+                    "issue_number": str(job["pr"]),
+                    "comment_id": str(job["comment_id"]),
+                    "head_sha": job["head_sha"],
+                    "target_sha": job["base_sha"],
+                },
+            )
+            complete(job, active=False)
+        else:
+            complete(job, active=True)
+
+
+def work_once() -> bool:
+    with connect() as lock:
+        lock.autocommit = True
+        candidates = lock.execute(
+            "SELECT * FROM pr_security_job WHERE active AND dirty AND next_run<=now() "
+            "ORDER BY next_run, comment_id LIMIT 16"
+        ).fetchall()
+        for item in candidates:
+            key = json.dumps([item[k] for k in ("repository", "pr")])
+            if not lock.execute(
+                "SELECT pg_try_advisory_lock(hashtextextended(%s,0)) AS ok", (key,)
+            ).fetchone()["ok"]:
+                continue
+            job = lock.execute(
+                "SELECT * FROM pr_security_job WHERE "
+                + IDENTITY
+                + " AND dirty AND next_run<=now()",
+                item,
+            ).fetchone()
+            if job is None:
+                continue
+            try:
+                process(job)
+            except Exception:
+                LOG.exception(
+                    "Security gate job failed for %s#%s", job["repository"], job["pr"]
+                )
+                update_job(
+                    job, "attempts=attempts+1,next_run=now()+interval '30 seconds'"
+                )
+            return True
+    return False
+
+
+async def run_worker():
+    while True:
+        try:
+            worked = await asyncio.to_thread(work_once)
+        except Exception:
+            LOG.exception("Security gate queue unavailable")
+            worked = False
+        if not worked:
+            await asyncio.sleep(3)
