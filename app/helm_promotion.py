@@ -4,6 +4,7 @@ import hashlib
 import json
 import re
 from contextlib import contextmanager
+from typing import Literal
 
 import jwt
 import yaml
@@ -126,6 +127,7 @@ class Target(BaseModel):
     )
     field: str = Field(pattern=r"^(?:[A-Za-z0-9_-]+\.)+tag$")
     image: str = Field(min_length=1, max_length=300)
+    branches: set[Literal["main", "develop"]] = {"main", "develop"}
 
 
 def update_value(text: str, field: str, value: str) -> str:
@@ -176,6 +178,9 @@ def release_branch(source, helm, branch, policy_path, state_path, claims, build)
         raise HTTPException(403, "대상 Helm 저장소에 배포 설정이 없습니다.") from error
     if not targets or {t.image + ":" + build.tag for t in targets} != set(build.images):
         raise HTTPException(403, "빌드 이미지와 Helm 배포 설정이 일치하지 않습니다.")
+    targets = [target for target in targets if branch in target.branches]
+    if not targets:
+        return "not-configured"
     sequence = [int(claims["run_number"]), int(claims["run_attempt"])]
     try:
         previous = json.loads(read(helm, state_path, head))
