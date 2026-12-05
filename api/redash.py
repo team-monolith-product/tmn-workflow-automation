@@ -93,6 +93,17 @@ async def get_query(query_id: int) -> dict:
     return await _request_json(url)
 
 
+async def list_data_sources() -> list[dict]:
+    return await _request_json(f"{get_base_url()}/api/data_sources")
+
+
+async def update_query_sql(query_id: int, query: str, version: int) -> dict:
+    return await _request_json(
+        f"{get_base_url()}/api/queries/{query_id}",
+        payload={"query": query, "version": version},
+    )
+
+
 async def search_queries(query: str, page: int = 1, page_size: int = 25) -> dict:
     """
     쿼리를 검색합니다.
