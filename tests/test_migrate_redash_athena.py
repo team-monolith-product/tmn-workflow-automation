@@ -44,6 +44,33 @@ def test_missing_catalog_table_stops_rewrite():
         rewrite("SELECT * FROM jce_prd.user_aidt_keris_credentials", TABLES)
 
 
+def test_validate_uses_redash_compatible_explain(monkeypatch):
+    execute = AsyncMock(return_value={"query_result": {}})
+    monkeypatch.setattr(migrate_redash_athena, "create_query_result", execute)
+
+    asyncio.run(
+        migrate_redash_athena.validate({"after": "SELECT 1", "data_source_id": 2})
+    )
+
+    execute.assert_awaited_once_with("EXPLAIN (TYPE LOGICAL)\nSELECT 1", 2)
+
+
+def test_prepare_requires_explicitly_skipped_query_to_be_a_draft(tmp_path, monkeypatch):
+    monkeypatch.setattr(migrate_redash_athena, "replacement_tables", lambda: TABLES)
+    monkeypatch.setattr(
+        migrate_redash_athena, "list_data_sources", AsyncMock(return_value=[])
+    )
+    monkeypatch.setattr(
+        migrate_redash_athena, "search_queries", AsyncMock(return_value={"results": []})
+    )
+    monkeypatch.setattr(
+        migrate_redash_athena, "get_query", AsyncMock(return_value={"is_draft": False})
+    )
+
+    with pytest.raises(ValueError, match="Redash #848 is published"):
+        asyncio.run(migrate_redash_athena.prepare(tmp_path / "plan.json", [], [848]))
+
+
 def test_apply_requires_every_query_to_pass_validation(tmp_path, monkeypatch):
     before = "SELECT * FROM jce_prd.user_users"
     after = "SELECT * FROM prd_apne2_user.public_users"

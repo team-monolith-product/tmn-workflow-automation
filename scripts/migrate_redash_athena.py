@@ -91,7 +91,7 @@ def rewrite(query: str, replacements: dict[tuple[str, str], tuple[str, str]]) ->
     return query
 
 
-async def prepare(path: Path, query_ids: list[int]) -> None:
+async def prepare(path: Path, query_ids: list[int], skip_drafts: list[int]) -> None:
     mapping = await asyncio.to_thread(replacement_tables)
     athena = {
         source["id"]
@@ -108,6 +108,11 @@ async def prepare(path: Path, query_ids: list[int]) -> None:
         page += 1
     for query_id in query_ids:
         queries[query_id] = await get_query(query_id)
+    for query_id in skip_drafts:
+        draft = await get_query(query_id)
+        if not draft["is_draft"]:
+            raise ValueError(f"Redash #{query_id} is published")
+        queries.pop(query_id, None)
     plan = []
     unresolved = []
     for query in queries.values():
@@ -140,6 +145,8 @@ async def prepare(path: Path, query_ids: list[int]) -> None:
             indent=2,
         )
     print(f"{len(plan)} Redash queries prepared, {len(unresolved)} unresolved")
+    if skip_drafts:
+        print("Skipped Redash drafts " + ", ".join(map(str, skip_drafts)))
 
 
 async def validate(entry: dict) -> None:
@@ -148,7 +155,7 @@ async def validate(entry: dict) -> None:
     if first is None or first.group().lower() not in ("select", "with") or "{{" in sql:
         raise ValueError("Expected a rendered SELECT or WITH statement")
     result = await create_query_result(
-        f"EXPLAIN (TYPE VALIDATE)\n{sql}", entry["data_source_id"]
+        f"EXPLAIN (TYPE LOGICAL)\n{sql}", entry["data_source_id"]
     )
     if "query_result" in result:
         return
@@ -209,10 +216,17 @@ def main() -> None:
     action.add_argument("--plan", type=Path)
     action.add_argument("--apply", type=Path)
     parser.add_argument("--query-id", type=int, action="append", default=[])
+    parser.add_argument("--skip-draft", type=int, action="append", default=[])
     args = parser.parse_args()
+    if args.apply and (args.query_id or args.skip_draft):
+        parser.error("--query-id and --skip-draft require --plan")
     if not os.getenv("REDASH_BASE_URL") or not os.getenv("REDASH_API_KEY"):
         parser.error("REDASH_BASE_URL and REDASH_API_KEY are required")
-    asyncio.run(prepare(args.plan, args.query_id) if args.plan else apply(args.apply))
+    asyncio.run(
+        prepare(args.plan, args.query_id, args.skip_draft)
+        if args.plan
+        else apply(args.apply)
+    )
 
 
 if __name__ == "__main__":
