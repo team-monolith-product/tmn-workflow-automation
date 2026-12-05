@@ -18,6 +18,7 @@ from pydantic import BaseModel
 from starlette.requests import ClientDisconnect
 import uvicorn
 from app.common import notion_page_to_markdown
+from app.github_ci import router as github_ci_router
 from app.github_deploy import router as github_deploy_router
 from app.knowledge_mcp import (
     build_mcp as build_knowledge_mcp,
@@ -113,6 +114,7 @@ app = FastAPI(
 )
 app.include_router(plugin_marketplace_router)
 app.include_router(github_deploy_router)
+app.include_router(github_ci_router)
 
 
 # ============================================================================
