@@ -18,7 +18,8 @@ from pydantic import BaseModel
 from starlette.requests import ClientDisconnect
 import uvicorn
 from app.common import notion_page_to_markdown
-from app.github_ci import router as github_ci_router
+from app.helm_promotion import router as helm_promotion_router
+from app.package_promotion import router as package_promotion_router
 from app.github_deploy import router as github_deploy_router
 from app.pr_security import run_worker
 from app.knowledge_mcp import (
@@ -121,7 +122,8 @@ app = FastAPI(
 )
 app.include_router(plugin_marketplace_router)
 app.include_router(github_deploy_router)
-app.include_router(github_ci_router)
+app.include_router(helm_promotion_router)
+app.include_router(package_promotion_router)
 
 
 # ============================================================================
