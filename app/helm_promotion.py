@@ -36,7 +36,6 @@ class Build(BaseModel):
     model_config = ConfigDict(extra="forbid")
     helm_repository: str = Field(pattern=r"^[a-z0-9][a-z0-9-]*-helm$", max_length=100)
     tag: str = Field(pattern=r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$")
-    digest: str = Field(pattern=r"^sha256:[a-f0-9]{64}$")
     branches: list[Literal["main", "develop"]] = Field(min_length=1, max_length=2)
     files: list[
         Annotated[
@@ -144,7 +143,7 @@ def update_value(text: str, field: str, value: str) -> str:
         node = children[0]
     if not isinstance(node, yaml.ScalarNode):
         raise ValueError("배포 태그가 스칼라가 아닙니다.")
-    stamp = r"(\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2})@sha256:[0-9a-f]{64}$"
+    stamp = r"(\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2})$"
     current = re.search(stamp, node.value)
     incoming = re.search(stamp, value)
     if node.value == value:
@@ -182,7 +181,7 @@ def release_branch(source, helm, branch, claims, build):
         }:
             raise HTTPException(422, "Helm 값 파일만 변경할 수 있습니다.")
         original = read(helm, path, head)
-        updated = update_value(original, build.field, build.tag + "@" + build.digest)
+        updated = update_value(original, build.field, build.tag)
         if updated != original:
             files[path] = updated
     if source.get_branch(claims["ref"].split("/")[-1]).commit.sha != claims["sha"]:

@@ -95,7 +95,6 @@ def release(claims):
     build = hp.Build(
         helm_repository="service-helm",
         tag="version",
-        digest="sha256:" + "e" * 64,
         files=["game/prd.yaml"],
         field="image.tag",
         branches=["main"],
@@ -108,7 +107,7 @@ def release(claims):
 
 
 def test_commit_changes_only_requested_image_tag(release):
-    run, _, helm, build, _ = release
+    run, _, helm, _, _ = release
     assert run() == "new-head"
     _, variables = helm.requester.graphql_query.call_args.args
     args = variables["input"]
@@ -118,10 +117,7 @@ def test_commit_changes_only_requested_image_tag(release):
         for f in args["fileChanges"]["additions"]
     }
     assert set(data) == {"game/prd.yaml"}
-    assert (
-        data["game/prd.yaml"]
-        == f'image:\n  tag: "version@{build.digest}"\n  policy: Always\n'
-    )
+    assert data["game/prd.yaml"] == 'image:\n  tag: "version"\n  policy: Always\n'
 
 
 def test_stale_source_commit_is_not_published(release):
@@ -131,9 +127,9 @@ def test_stale_source_commit_is_not_published(release):
     helm.requester.graphql_query.assert_not_called()
 
 
-def test_retry_keeps_identical_digest_without_new_commit(release):
+def test_retry_keeps_identical_tag_without_new_commit(release):
     run, _, helm, build, files = release
-    files["game/prd.yaml"] = f"image:\n  tag: {build.tag}@{build.digest}\n"
+    files["game/prd.yaml"] = f"image:\n  tag: {build.tag}\n"
     assert run() == "already-processed"
     helm.requester.graphql_query.assert_not_called()
 
@@ -142,7 +138,7 @@ def test_retry_keeps_identical_digest_without_new_commit(release):
 def test_older_or_ambiguous_build_does_not_overwrite_deployment(release, previous):
     run, _, helm, build, files = release
     build.tag = "2026-12-01T00-00-00"
-    files["game/prd.yaml"] = f"image:\n  tag: worker-{previous}@sha256:{'f'*64}\n"
+    files["game/prd.yaml"] = f"image:\n  tag: worker-{previous}\n"
     with pytest.raises(HTTPException) as result:
         run()
     assert result.value.status_code == 422
