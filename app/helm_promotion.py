@@ -52,8 +52,7 @@ class Build(BaseModel):
     )
 
 
-def identify(token: str, body: bytes) -> dict:
-    audience = AUDIENCE + "#" + hashlib.sha256(body).hexdigest()
+def verify_actions_token(token: str, audience: str, environment: str) -> dict:
     try:
         key = KEYS.get_signing_key_from_jwt(token)
         claims = jwt.decode(
@@ -92,15 +91,9 @@ def identify(token: str, body: bytes) -> dict:
         claims["repository_owner_id"] == "93132774"
         and re.fullmatch(r"team-monolith-product/[A-Za-z0-9_.-]+", repository)
         and ref in {"refs/heads/main", "refs/heads/master", "refs/heads/develop"}
-        and claims["job_workflow_ref"]
-        in (
-            {SHARED + "main", SHARED + "develop"}
-            if ref == "refs/heads/develop"
-            else {SHARED + "main"}
-        )
         and claims["event_name"] in {"push", "workflow_dispatch"}
         and claims["runner_environment"] == "github-hosted"
-        and claims["environment"] == "helm-promotion"
+        and claims["environment"] == environment
         and all(
             re.fullmatch(r"[0-9a-f]{40}", claims[k])
             for k in ("sha", "job_workflow_sha")
@@ -113,6 +106,17 @@ def identify(token: str, body: bytes) -> dict:
             claims["workflow_ref"],
         )
     ):
+        raise HTTPException(403, "배포가 허용된 빌드가 아닙니다.")
+    return claims
+
+
+def identify(token: str, body: bytes) -> dict:
+    audience = AUDIENCE + "#" + hashlib.sha256(body).hexdigest()
+    claims = verify_actions_token(token, audience, "helm-promotion")
+    allowed = {SHARED + "main"}
+    if claims["ref"] == "refs/heads/develop":
+        allowed.add(SHARED + "develop")
+    if claims["job_workflow_ref"] not in allowed:
         raise HTTPException(403, "배포가 허용된 빌드가 아닙니다.")
     return claims
 
@@ -187,12 +191,20 @@ def release_branch(source, helm, branch, claims, build):
             files[path] = updated
     if source.get_branch(claims["ref"].split("/")[-1]).commit.sha != claims["sha"]:
         return "superseded"
+    return commit_files(
+        helm, branch, head, files, f"Deploy {source.name} at {claims['sha'][:12]}"
+    )
+
+
+def commit_files(
+    repo, branch: str, head: str, files: dict[str, str], message: str
+) -> str:
     if not files:
         return "already-processed"
     args = {
-        "branch": {"repositoryNameWithOwner": helm.full_name, "branchName": branch},
+        "branch": {"repositoryNameWithOwner": repo.full_name, "branchName": branch},
         "expectedHeadOid": head,
-        "message": {"headline": f"Deploy {source.name} at {claims['sha'][:12]}"},
+        "message": {"headline": message},
         "fileChanges": {
             "additions": [
                 {"path": path, "contents": base64.b64encode(content.encode()).decode()}
@@ -201,10 +213,10 @@ def release_branch(source, helm, branch, claims, build):
         },
     }
     try:
-        _, data = helm.requester.graphql_query(COMMIT, {"input": args})
+        _, data = repo.requester.graphql_query(COMMIT, {"input": args})
     except GithubException as error:
-        if helm.get_branch(branch).commit.sha != head:
-            raise HTTPException(409, "Helm 브랜치가 갱신되었습니다.") from error
+        if repo.get_branch(branch).commit.sha != head:
+            raise HTTPException(409, "대상 브랜치가 갱신되었습니다.") from error
         raise
     return data["data"]["createCommitOnBranch"]["commit"]["oid"]
 
@@ -231,14 +243,19 @@ def promote(token: str, body: bytes, build: Build) -> dict:
             }
 
 
+def bearer_token(authorization: str) -> str:
+    match = re.fullmatch(r"Bearer ([A-Za-z0-9_.-]{20,16000})", authorization)
+    if not match:
+        raise HTTPException(401, "GitHub Actions 빌드 서명이 필요합니다.")
+    return match[1]
+
+
 @router.post("/github/helm-promotion")
 async def receive_build(
     request: Request, build: Build, authorization: str = Header("")
 ):
-    match = re.fullmatch(r"Bearer ([A-Za-z0-9_.-]{20,16000})", authorization)
-    if not match:
-        raise HTTPException(401, "GitHub Actions 빌드 서명이 필요합니다.")
+    token = bearer_token(authorization)
     body = await request.body()
     if len(body) > 8192:
         raise HTTPException(413, "빌드 요청이 너무 큽니다.")
-    return await asyncio.to_thread(promote, match[1], body, build)
+    return await asyncio.to_thread(promote, token, body, build)
