@@ -20,6 +20,7 @@ from app import github_deploy
 def payload() -> dict:
     return {
         "action": "created",
+        "sender": {"login": "dev"},
         "installation": {"id": 123},
         "repository": {"full_name": "team-monolith-product/example"},
         "issue": {"number": 7, "pull_request": {}},
@@ -47,18 +48,24 @@ def send(client: TestClient, payload: dict | list, event: str = "issue_comment")
     )
 
 
+@pytest.mark.parametrize(
+    "body,command", [("/deploy", "deploy"), ("/security-review", "review")]
+)
 def test_signed_request_executes_without_legacy_credentials(
-    client, payload, monkeypatch
+    client, payload, monkeypatch, body, command
 ):
+    payload["comment"]["body"] = body
     monkeypatch.delenv("GITHUB_TOKEN", raising=False)
     execute = Mock()
-    monkeypatch.setattr(github_deploy, "execute", execute)
+    monkeypatch.setattr(github_deploy.pr_security, "queue_request", execute)
     response = send(client, payload)
     assert response.status_code == 200
     assert response.json() == {"status": "accepted"}
     execute.assert_called_once_with(
         123,
         {
+            "command": command,
+            "actor": "dev",
             "repository": "team-monolith-product/example",
             "issue_number": "7",
             "comment_id": "88",
@@ -66,9 +73,31 @@ def test_signed_request_executes_without_legacy_credentials(
     )
 
 
+def test_check_button_requires_a_signed_requested_action(client, monkeypatch):
+    payload = {
+        "action": "requested_action",
+        "requested_action": {"identifier": "request_security_review"},
+    }
+    click = Mock(return_value=True)
+    monkeypatch.setattr(github_deploy.pr_security, "request_check_action", click)
+    assert (
+        client.post(
+            "/github/deploy", json=payload, headers={"X-GitHub-Event": "check_run"}
+        ).status_code
+        == 401
+    )
+    click.assert_not_called()
+    assert send(client, payload, event="check_run").json() == {"status": "accepted"}
+    click.assert_called_once_with(payload)
+    assert send(client, {"action": "completed"}, event="check_run").json() == {
+        "status": "ok"
+    }
+    assert click.call_count == 1
+
+
 def test_invalid_signature_never_executes(client, payload, monkeypatch):
     execute = Mock()
-    monkeypatch.setattr(github_deploy, "execute", execute)
+    monkeypatch.setattr(github_deploy.pr_security, "queue_request", execute)
     response = client.post("/github/deploy", json=payload)
     assert response.status_code == 401
     execute.assert_not_called()
@@ -93,7 +122,13 @@ def test_jlext_success_reacts_with_thumbs_up(monkeypatch, payload):
     payload["repository"]["full_name"] = github_deploy.JLEXT_REPOSITORY
     app, issue = mock_github(monkeypatch)
     monkeypatch.setattr(github_deploy, "merge", Mock(return_value=""))
-    github_deploy.execute(123, github_deploy.deploy_request("issue_comment", payload))
+    github_deploy.execute(
+        123,
+        {
+            **github_deploy.deploy_request("issue_comment", payload),
+            "head_sha": "a" * 40,
+        },
+    )
     issue.get_comment.return_value.create_reaction.assert_called_once_with("+1")
 
 
@@ -151,7 +186,7 @@ def test_execution_uses_scoped_app_token_and_reacts(monkeypatch, payload):
     app, issue = mock_github(monkeypatch)
     merge = Mock(return_value="DEPLOY_STAGE=push-complete\n")
     monkeypatch.setattr(github_deploy, "merge", merge)
-    github_deploy.execute(123, inputs)
+    github_deploy.execute(123, {**inputs, "head_sha": "a" * 40})
     app.requester.requestJsonAndCheck.assert_called_once_with(
         "POST",
         "/app/installations/123/access_tokens",
@@ -164,7 +199,9 @@ def test_execution_uses_scoped_app_token_and_reacts(monkeypatch, payload):
             },
         },
     )
-    merge.assert_called_once_with("team-monolith-product/example", 7, "app-token")
+    merge.assert_called_once_with(
+        "team-monolith-product/example", 7, "app-token", "a" * 40, None
+    )
     issue.get_comment.assert_called_once_with(88)
     issue.get_comment.return_value.create_reaction.assert_called_once_with("rocket")
 
@@ -207,7 +244,7 @@ def test_failures_report_all_available_output(monkeypatch, payload, phase):
         issue.get_comment.return_value.create_reaction.side_effect = error
     monkeypatch.setattr(github_deploy, "merge", merge)
     monkeypatch.setattr(github_deploy, "report_failure", report)
-    github_deploy.execute(123, inputs)
+    github_deploy.execute(123, {**inputs, "head_sha": "a" * 40})
     details = report.call_args.args[2]
     assert "app-token" not in details
     if phase != "mint":
@@ -260,7 +297,9 @@ def test_real_merge_preserves_main_and_creates_no_ff_commit(git_repository):
     git("commit", "-m", "feature")
     head = git("rev-parse", "HEAD")
     git("push", "origin", "HEAD:refs/pull/7/head")
-    logs = github_deploy.merge("team-monolith-product/example", 7, "app-token")
+    logs = github_deploy.merge(
+        "team-monolith-product/example", 7, "app-token", git("rev-parse", "HEAD")
+    )
     git("fetch", "origin", "develop")
     assert git("show", "-s", "--format=%P", "FETCH_HEAD") == f"{base} {head}"
     assert git("show", "-s", "--format=%s", "FETCH_HEAD") == "Merge PR #7 to develop"
@@ -271,7 +310,9 @@ def test_real_merge_preserves_main_and_creates_no_ff_commit(git_repository):
     assert git("ls-remote", "origin", "refs/heads/main").split()[0] == base
     assert "DEPLOY_STAGE=push-complete" in logs
     assert "app-token" not in logs
-    github_deploy.merge("team-monolith-product/example", 7, "app-token")
+    github_deploy.merge(
+        "team-monolith-product/example", 7, "app-token", git("rev-parse", "HEAD")
+    )
     assert git("ls-remote", "origin", "refs/heads/develop").split()[0] == git(
         "rev-parse", "FETCH_HEAD"
     )
@@ -290,7 +331,9 @@ def test_real_conflict_leaves_develop_unchanged(git_repository):
     git("commit", "-m", "feature change")
     git("push", "origin", "HEAD:refs/pull/7/head")
     with pytest.raises(subprocess.CalledProcessError) as caught:
-        github_deploy.merge("team-monolith-product/example", 7, "app-token")
+        github_deploy.merge(
+            "team-monolith-product/example", 7, "app-token", git("rev-parse", "HEAD")
+        )
     assert "CONFLICT (" in caught.value.output
     assert "develop 가져오기" in caught.value.output
     assert "PR 병합" in caught.value.output
@@ -329,7 +372,7 @@ def test_real_package_conflict_resolution_is_limited_to_jlext(
     head = git("rev-parse", "HEAD")
     git("push", "origin", "HEAD:refs/pull/7/head")
     if resolves:
-        logs = github_deploy.merge(repository, 7, "app-token")
+        logs = github_deploy.merge(repository, 7, "app-token", head)
         git("fetch", "origin", "develop")
         assert git("show", "FETCH_HEAD:package.json") == '{"version":"feature"}'
         assert (
@@ -341,7 +384,7 @@ def test_real_package_conflict_resolution_is_limited_to_jlext(
         assert "DEPLOY_STAGE=push-complete" in logs
     else:
         with pytest.raises(subprocess.CalledProcessError) as caught:
-            github_deploy.merge(repository, 7, "app-token")
+            github_deploy.merge(repository, 7, "app-token", head)
         assert "CONFLICT (" in caught.value.output
         assert "develop push" not in caught.value.output
         if repository == github_deploy.JLEXT_REPOSITORY:
@@ -360,7 +403,7 @@ def test_timeout_preserves_partial_output_and_redacts_token(monkeypatch):
 
     monkeypatch.setattr(github_deploy.subprocess, "run", timeout)
     with pytest.raises(subprocess.TimeoutExpired) as caught:
-        github_deploy.merge("team-monolith-product/example", 7, "app-token")
+        github_deploy.merge("team-monolith-product/example", 7, "app-token", "a" * 40)
     assert "partial output ***" in caught.value.output
     assert "180초 제한" in caught.value.output
 
@@ -389,7 +432,9 @@ def test_concurrent_push_is_rejected_without_overwriting_develop(
 
     monkeypatch.setattr(github_deploy.subprocess, "run", concurrent_push)
     with pytest.raises(subprocess.CalledProcessError) as caught:
-        github_deploy.merge("team-monolith-product/example", 7, "app-token")
+        github_deploy.merge(
+            "team-monolith-product/example", 7, "app-token", git("rev-parse", "HEAD")
+        )
     assert "[rejected]" in caught.value.output
     assert "develop push" in caught.value.output
     assert (
@@ -402,7 +447,9 @@ def test_missing_develop_is_reported_with_git_output(git_repository):
     work, git, base = git_repository
     git("push", "origin", "--delete", "develop")
     with pytest.raises(subprocess.CalledProcessError) as caught:
-        github_deploy.merge("team-monolith-product/example", 7, "app-token")
+        github_deploy.merge(
+            "team-monolith-product/example", 7, "app-token", git("rev-parse", "HEAD")
+        )
     assert "couldn't find remote ref refs/heads/develop" in caught.value.output
     assert (
         "develop 브랜치가 없습니다"
@@ -419,7 +466,12 @@ async def test_response_and_event_loop_remain_available_during_git_work(
     monkeypatch.setenv("DEPLOY_WEBHOOK_SECRET", "test-secret")
     monkeypatch.setenv("DEPLOY_APP_CLIENT_ID", "test-client")
     monkeypatch.setenv("DEPLOY_APP_PRIVATE_KEY", "test-key")
-    monkeypatch.setattr(github_deploy, "execute", lambda *args: finished.wait(5))
+
+    def queue(*args):
+        loop.call_soon_threadsafe(responded.set)
+        finished.wait(5)
+
+    monkeypatch.setattr(github_deploy.pr_security, "queue_request", queue)
     app = FastAPI()
     app.include_router(github_deploy.router)
     body = json.dumps(payload).encode()
@@ -436,6 +488,8 @@ async def test_response_and_event_loop_remain_available_during_git_work(
             (b"x-hub-signature-256", signature.encode()),
         ],
     }
+
+    loop = asyncio.get_running_loop()
 
     async def receive():
         return {"type": "http.request", "body": body}
@@ -494,5 +548,17 @@ def test_git_can_execute_askpass_and_read_token(git_repository, monkeypatch):
         return local_remote(arguments, **kwargs)
 
     monkeypatch.setattr(github_deploy.subprocess, "run", check_askpass)
-    github_deploy.merge("team-monolith-product/example", 7, "app-token")
+    github_deploy.merge(
+        "team-monolith-product/example", 7, "app-token", git("rev-parse", "HEAD")
+    )
     assert checked == [True]
+
+
+def test_deploy_never_pushes_an_unapproved_head(git_repository):
+    _, git, base = git_repository
+    git("checkout", "-b", "new-head")
+    git("commit", "--allow-empty", "-m", "newer")
+    git("push", "origin", "HEAD:refs/pull/7/head")
+    with pytest.raises(ValueError, match="HEAD"):
+        github_deploy.merge("team-monolith-product/example", 7, "app-token", base)
+    assert git("ls-remote", "origin", "refs/heads/develop").split()[0] == base

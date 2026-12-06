@@ -9,8 +9,10 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, BackgroundTasks, Header, HTTPException, Request
+from fastapi import APIRouter, Header, HTTPException, Request
 from github import Auth, Github, GithubException, GithubIntegration
+
+from app import pr_security
 
 REPOSITORY_PATTERN = r"team-monolith-product/[A-Za-z0-9_.-]+"
 JLEXT_REPOSITORY = "team-monolith-product/jce-codle-jlext"
@@ -21,7 +23,6 @@ router = APIRouter()
 @router.post("/github/deploy")
 async def receive_deploy(
     request: Request,
-    background_tasks: BackgroundTasks,
     x_github_event: str = Header(""),
     x_hub_signature_256: str = Header(""),
 ) -> dict[str, str]:
@@ -42,6 +43,10 @@ async def receive_deploy(
         payload = json.loads(body)
         if not isinstance(payload, dict):
             raise ValueError("객체가 필요합니다.")
+        if await asyncio.to_thread(
+            pr_security.refresh_requested_checks, x_github_event, payload
+        ):
+            return {"status": "accepted"}
         inputs = deploy_request(x_github_event, payload)
         installation_id = payload["installation"]["id"] if inputs else None
         if inputs and (type(installation_id) is not int or installation_id <= 0):
@@ -49,7 +54,7 @@ async def receive_deploy(
     except (ValueError, KeyError, TypeError, AttributeError) as error:
         raise HTTPException(400, "GitHub webhook 형식이 올바르지 않습니다.") from error
     if inputs is not None:
-        background_tasks.add_task(asyncio.to_thread, execute, installation_id, inputs)
+        await asyncio.to_thread(pr_security.queue_request, installation_id, inputs)
         return {"status": "accepted"}
     return {"status": "ok"}
 
@@ -65,7 +70,7 @@ def deploy_request(event: str, payload: dict[str, Any]) -> dict[str, str] | None
     if not re.fullmatch(REPOSITORY_PATTERN, repository):
         return None
     body = payload.get("comment", {}).get("body", "")
-    if body != "/deploy" and not (
+    if body not in ("/deploy", pr_security.REVIEW_COMMAND) and not (
         repository == JLEXT_REPOSITORY and body.startswith("/deploy")
     ):
         return None
@@ -76,6 +81,8 @@ def deploy_request(event: str, payload: dict[str, Any]) -> dict[str, str] | None
     if type(comment_id) is not int or comment_id <= 0:
         raise ValueError("댓글 번호가 올바르지 않습니다.")
     return {
+        "actor": payload["sender"]["login"],
+        "command": "review" if body == pr_security.REVIEW_COMMAND else "deploy",
         "repository": repository,
         "issue_number": str(issue_number),
         "comment_id": str(comment_id),
@@ -208,6 +215,10 @@ def installation_token(
     return data["token"]
 
 
+class DeployTargetChanged(RuntimeError):
+    pass
+
+
 def execute(installation_id: int, inputs: dict[str, str]) -> None:
     logs = ""
     token = ""
@@ -219,7 +230,13 @@ def execute(installation_id: int, inputs: dict[str, str]) -> None:
                 inputs["repository"],
                 {"contents": "write", "workflows": "write", "pull_requests": "write"},
             )
-        logs = merge(inputs["repository"], int(inputs["issue_number"]), token)
+        logs = merge(
+            inputs["repository"],
+            int(inputs["issue_number"]),
+            token,
+            inputs["head_sha"],
+            inputs.get("target_sha"),
+        )
         with Github(auth=Auth.Token(token), timeout=4) as client:
             issue = client.get_repo(inputs["repository"], lazy=True).get_issue(
                 int(inputs["issue_number"])
@@ -227,6 +244,8 @@ def execute(installation_id: int, inputs: dict[str, str]) -> None:
             issue.get_comment(int(inputs["comment_id"])).create_reaction(
                 "+1" if inputs["repository"] == JLEXT_REPOSITORY else "rocket"
             )
+    except DeployTargetChanged:
+        raise
     except Exception as error:
         details = logs + error_details(error)
         if token:
@@ -234,7 +253,15 @@ def execute(installation_id: int, inputs: dict[str, str]) -> None:
         report_failure(installation_id, inputs, details)
 
 
-def merge(repository: str, issue_number: int, token: str) -> str:
+def merge(
+    repository: str,
+    issue_number: int,
+    token: str,
+    head_sha: str,
+    target_sha: str | None = None,
+) -> str:
+    if not re.fullmatch(r"[0-9a-f]{40}", head_sha):
+        raise ValueError("승인된 HEAD가 필요합니다.")
     if not re.fullmatch(REPOSITORY_PATTERN, repository):
         raise ValueError("저장소가 올바르지 않습니다.")
     if issue_number <= 0 or not token:
@@ -329,6 +356,33 @@ def merge(repository: str, issue_number: int, token: str) -> str:
             return output
 
         for stage, arguments in commands:
+            if (
+                arguments[0] == "merge"
+                and target_sha
+                and run_git("배포 대상 확인", ["rev-parse", "develop"]).strip()
+                != target_sha
+            ):
+                raise DeployTargetChanged(
+                    "develop이 변경되어 배포 변경을 다시 확인합니다."
+                )
+            if (
+                arguments[0] == "merge"
+                and run_git("PR HEAD 확인", ["rev-parse", "pr-branch"]).strip()
+                != head_sha
+            ):
+                raise ValueError("승인 이후 PR HEAD가 변경되었습니다.")
+            if arguments[0] == "push":
+                remote = run_git(
+                    "최신 PR HEAD 확인",
+                    [
+                        "ls-remote",
+                        "--exit-code",
+                        "origin",
+                        f"refs/pull/{issue_number}/head",
+                    ],
+                )
+                if remote.split()[0] != head_sha:
+                    raise ValueError("승인 이후 PR HEAD가 변경되었습니다.")
             try:
                 run_git(stage, arguments)
             except subprocess.CalledProcessError as error:
