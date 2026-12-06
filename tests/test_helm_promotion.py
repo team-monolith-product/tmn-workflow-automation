@@ -1,8 +1,9 @@
 import base64
 import hashlib
 import time
+from contextlib import nullcontext
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import jwt
 import pytest
@@ -69,6 +70,21 @@ def test_requires_immutable_report_from_promotion_job(monkeypatch, claims, chang
         assert hp.identify(token, b"report")["sha"] == claims["sha"]
         with pytest.raises(HTTPException):
             hp.identify(token, b"changed report")
+
+
+def test_repository_access_scopes_token_to_helm_repo(monkeypatch):
+    app = MagicMock()
+    request = app.requester.requestJsonAndCheck
+    request.return_value = {}, {"token": "test"}
+    monkeypatch.setattr(hp, "app_auth", lambda: None)
+    monkeypatch.setattr(hp, "GithubIntegration", lambda **kw: nullcontext(app))
+    with patch.object(hp.Github, "get_repo") as get_repo:
+        with hp.repository_access("service-helm", "write"):
+            get_repo.assert_called_once_with("team-monolith-product/service-helm")
+    assert request.call_args.kwargs["input"] == {
+        "repositories": ["service-helm"],
+        "permissions": {"contents": "write"},
+    }
 
 
 @pytest.fixture

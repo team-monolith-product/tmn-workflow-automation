@@ -119,11 +119,12 @@ def identify(token: str, body: bytes) -> dict:
 
 @contextmanager
 def repository_access(name: str, access: str):
+    repository = f"{OWNER}/{name}"
     with GithubIntegration(auth=app_auth(), timeout=10) as app:
         install = app.get_repo_installation(OWNER, name)
-        token = installation_token(app, install.id, name, {"contents": access})
+        token = installation_token(app, install.id, repository, {"contents": access})
     with Github(auth=Auth.Token(token), timeout=12) as git:
-        yield git.get_repo(OWNER + "/" + name)
+        yield git.get_repo(repository)
 
 
 def update_value(text: str, field: str, value: str) -> str:
