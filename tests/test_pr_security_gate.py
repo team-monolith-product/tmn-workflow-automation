@@ -361,6 +361,7 @@ def test_placeholder_button_and_result_share_one_check(gate):
     create.assert_called_once()
     args = create.call_args.kwargs
     assert args["actions"] == [pr_security.REQUEST_ACTION]
+    assert len(args["actions"][0]["identifier"]) <= 20
     assert args["output"]["title"] == pr_security.REQUEST_TITLE
     assert pr_security.REVIEW_COMMAND in args["output"]["summary"]
     assert args["conclusion"] == "action_required" and args["head_sha"] == HEAD
