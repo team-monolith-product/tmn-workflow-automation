@@ -17,7 +17,7 @@ REQUEST_TITLE = "검사 요청 필요"
 REQUEST_ACTION = {
     "label": "보안 검사 실행",
     "description": "현재 PR 커밋을 Terra로 검사합니다.",
-    "identifier": "request_security_review",
+    "identifier": "security_review",
 }
 REQUEST_HELP = (
     f"병합할 준비가 되면 **보안 검사 실행**을 누르세요. CLI에서는 PR 댓글 `{REVIEW_COMMAND}`로도 요청할 수 있습니다. "
