@@ -167,16 +167,13 @@ def gate(database, monkeypatch):
     client.__exit__ = Mock(return_value=False)
     monkeypatch.setattr(pr_security, "Github", lambda **kw: client)
     monkeypatch.setattr(pr_security, "authenticated", lambda *args: "opaque")
-    monkeypatch.setattr(
-        pr_security, "get_security_diff", lambda *args: "entire proposed change"
-    )
     hold = CommitSecurityReview(
         head_sha=HEAD,
         verdict="hold",
         findings=[SecurityFinding(file="p", line=1, impact="a new recipient")],
     )
     model = Mock(return_value=hold)
-    monkeypatch.setattr(pr_security, "review", model)
+    monkeypatch.setattr(pr_security, "review_repository", model)
     deploy = Mock()
     monkeypatch.setattr(github_deploy, "execute", deploy)
     repo = connection.get_repo.return_value
@@ -263,9 +260,7 @@ def test_merge_approval_can_be_dismissed_without_model_or_deployment(gate):
     gate.model.assert_called_once()
 
 
-def test_each_command_even_on_identical_head_gets_fresh_review(gate, monkeypatch):
-    render = Mock(return_value="entire change")
-    monkeypatch.setattr(pr_security, "get_security_diff", render)
+def test_each_command_even_on_identical_head_gets_fresh_review(gate):
     target = "c" * 40
     gate.repo.get_branch.return_value.commit.sha = target
     for n, command in enumerate(["review", "review", "deploy", "deploy"]):
@@ -274,7 +269,12 @@ def test_each_command_even_on_identical_head_gets_fresh_review(gate, monkeypatch
         )
         assert pr_security.work_once()
     assert gate.model.call_count == 4
-    assert [c.args[1] for c in render.call_args_list] == [BASE, BASE, target, target]
+    assert [c.args[1] for c in gate.model.call_args_list] == [
+        BASE,
+        BASE,
+        target,
+        target,
+    ]
     assert [c.kwargs["name"] for c in gate.repo.create_check_run.call_args_list] == [
         pr_security.CHECK
     ] * 2 + ["Deploy security review"] * 2
@@ -327,13 +327,9 @@ def test_fresh_pass_does_not_bypass_held_change_via_deploy(gate):
 
 
 @pytest.mark.parametrize("command", ["review", "deploy"])
-def test_request_pins_current_head_and_uses_its_own_destination(
-    gate, command, monkeypatch
-):
+def test_request_pins_current_head_and_uses_its_own_destination(gate, command):
     target = "c" * 40
     gate.repo.get_branch.return_value.commit.sha = target
-    render = Mock(return_value="complete change")
-    monkeypatch.setattr(pr_security, "get_security_diff", render)
     inputs = {
         "repository": REPO,
         "issue_number": "5",
@@ -343,7 +339,7 @@ def test_request_pins_current_head_and_uses_its_own_destination(
     }
     pr_security.queue_request(9, inputs)
     assert pr_security.work_once()
-    render.assert_called_once_with(
+    gate.model.assert_called_once_with(
         REPO, target if command == "deploy" else BASE, HEAD, "opaque"
     )
     if command == "review":
@@ -436,8 +432,7 @@ def test_old_button_never_requests_review_for_new_commit(gate):
         "check_run", button(2, gate.pr.head.sha)
     )
     assert pr_security.work_once()
-    gate.model.assert_called_once()
-    assert gate.model.call_args.args[0] == gate.pr.head.sha
+    gate.model.assert_called_once_with(REPO, BASE, gate.pr.head.sha, "opaque")
 
 
 def test_base_can_advance_before_click_and_moving_during_review_restores_button(gate):
