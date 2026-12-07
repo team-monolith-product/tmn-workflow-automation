@@ -61,49 +61,81 @@ def test_review_snapshot_contains_pinned_trees_and_no_remote(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "status,complete",
-    [("completed", True), ("completed", False), ("incomplete", True), (None, True)],
+    "status,executed,unresolved",
+    [
+        ("completed", True, False),
+        ("completed", True, True),
+        ("completed", False, False),
+        ("failed", True, False),
+    ],
 )
 def test_repository_inspection_requires_completed_sandbox_evidence(
-    tmp_path, monkeypatch, status, complete
+    tmp_path, monkeypatch, status, executed, unresolved
 ):
     archive = tmp_path / "repository.zip"
     archive.write_bytes(b"Git snapshot")
     base, merge_base, head = "a" * 40, "b" * 40, "c" * 40
     budget = Mock()
-    container = Mock()
-    container.json.return_value = {"id": "cntr_locked"}
-    attachment = Mock()
-    attachment.json.return_value = {"path": "/mnt/data/repository.zip"}
-    count = Mock()
-    count.json.return_value = {"input_tokens": 100}
-    completed = Mock(status_code=200)
-    result = security.RepositoryInspection(evidence="Added artwork", complete=complete)
-    output = [
+    session_url = f"{security.AGENTS_API}/sess_review"
+    response = Mock(status_code=200)
+    response.json.return_value = {
+        "id": "sess_review",
+        "environment": {"id": "env_review"},
+    }
+    post = Mock(return_value=response)
+    deleted = Mock(status_code=200)
+    delete = Mock(return_value=deleted)
+    usage = {"input_tokens": 1800, "output_tokens": 900}
+    gap = security.InspectionGap(path="art.bin", reason="Unknown encoding")
+    inspection = security.RepositoryInspection(
+        evidence="Added artwork", unresolved=[gap] if unresolved else []
+    )
+    turn = {
+        "id": "turn_review",
+        "status": status,
+        "usage": usage,
+        "error": {"code": "session_budget_exceeded"} if status == "failed" else None,
+    }
+    results = [
         {
             "type": "message",
-            "content": [{"type": "output_text", "text": result.model_dump_json()}],
-        },
+            "status": "completed",
+            "turn_id": "turn_review",
+            "role": "assistant",
+            "phase": "final_answer",
+            "content": [{"type": "output_text", "text": inspection.model_dump_json()}],
+        }
     ]
-    if status is not None:
-        output.insert(
-            0,
-            {
-                "type": "code_interpreter_call",
-                "status": status,
-                "container_id": "cntr_locked",
-            },
-        )
-    completed.json.return_value = {
+    command = {
+        "type": "command_execution",
         "status": "completed",
-        "output": output,
-        "usage": {},
+        "turn_id": "turn_review" if executed else "other_turn",
+        "exit_code": 0,
     }
-    post = Mock(side_effect=[container, attachment, count, completed])
-    delete = Mock()
+
+    def reply(data):
+        response = Mock()
+        response.json.return_value = data
+        return response
+
+    get = Mock(
+        side_effect=[
+            reply({"status": "pending"}),
+            reply({"status": "ready"}),
+            reply({"data": [turn]}),
+            reply({"data": results, "has_more": True, "last_id": "msg_final"}),
+            reply({"data": [command], "has_more": False}),
+        ]
+    )
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    monkeypatch.setattr(security.time, "sleep", Mock())
     monkeypatch.setattr(security.requests, "post", post)
+    monkeypatch.setattr(security.requests, "get", get)
     monkeypatch.setattr(security.requests, "delete", delete)
+
+    monkeypatch.setattr(security, "ARCHIVE_UPLOAD_BLOCK_BYTES", 4)
+    monkeypatch.setattr(security, "ARCHIVE_UPLOAD_BLOCKS_PER_FILE", 2)
+    uploaded = []
 
     def upload(url, *, headers, data, files, timeout):
         assert url == f"{security.OPENAI_API}/files"
@@ -113,45 +145,68 @@ def test_repository_inspection_requires_completed_sandbox_evidence(
             "expires_after[seconds]": "3600",
         }
         filename, stream, media_type = files["file"]
-        assert filename == "repository.zip" and media_type == "application/zip"
-        assert stream.read() == b"Git snapshot"
-        response = Mock()
-        response.json.return_value = {"id": "file-snapshot"}
-        return response
+        assert filename == f"repository.zip.{len(uploaded):06d}"
+        assert media_type == "application/octet-stream"
+        uploaded.append(stream.read())
+        return reply({"id": f"file-snapshot-{len(uploaded)}"})
 
     monkeypatch.setattr(security.httpx, "post", upload)
-    if status == "completed" and complete:
+    if status == "completed" and executed and not unresolved:
         assert (
             security.inspect_repository(archive, base, merge_base, head, budget)
             == "Added artwork"
         )
     else:
-        with pytest.raises(security.ReviewUnavailable):
+        error = {
+            "failed": "session_budget_exceeded",
+            "completed": "art.bin — Unknown encoding" if unresolved else "실행 증거",
+        }[status]
+        with pytest.raises(security.ReviewUnavailable, match=error):
             security.inspect_repository(archive, base, merge_base, head, budget)
 
-    create_call, attach_call, count_call, review_call = post.call_args_list
-    assert create_call.kwargs["json"] == {
-        "name": "Terra repository review",
-        "memory_limit": "1g",
+    assert uploaded == [b"Git snap", b"shot"]
+    created, *attachments, submitted = post.call_args_list
+    assert created.args == (security.AGENTS_API,)
+    payload = created.kwargs["json"]
+    assert payload["environment"] == {
+        "type": "openai_hosted",
+        "container_size": "small",
+        "network": {"access": "enabled"},
     }
-    container_url = f"{create_call.args[0]}/cntr_locked"
-    assert attach_call.args == (f"{container_url}/files",)
-    assert attach_call.kwargs["json"] == {"file_id": "file-snapshot"}
-    for call in (count_call, review_call):
-        assert call.kwargs["json"]["tools"] == [
-            {"type": "code_interpreter", "container": "cntr_locked"}
-        ]
-        assert call.kwargs["json"]["tool_choice"] == "required"
-    assert json.loads(review_call.kwargs["json"]["input"]) == {
-        "archive": "/mnt/data/repository.zip",
+    assert payload["agent"]["service_tier"] == "flex"
+    assert payload["spend_control"] == {"limit": security.SANDBOX_SESSION_CENTS}
+    paths = [f"/workspace/repository.zip.{index:06d}" for index in range(2)]
+    assert [item.kwargs["json"] for item in attachments] == [
+        {"type": "file_id", "file_id": f"file-snapshot-{index + 1}", "path": path}
+        for index, path in enumerate(paths)
+    ]
+    assert all(
+        item.args == (f"{security.OPENAI_API}/agents/environments/env_review/files",)
+        for item in attachments
+    )
+    assert submitted.args == (f"{session_url}/events",)
+    message = submitted.kwargs["json"]["events"][0]["input"][0]
+    assert json.loads(message["content"][0]["text"]) == {
+        "archive": "/workspace/repository.zip",
+        "archive_parts": paths,
         "base": base,
         "merge_base": merge_base,
         "head": head,
     }
-    budget.charge_sandbox.assert_called_once()
-    budget.settle.assert_called_once()
-    headers = create_call.kwargs["headers"]
+    if status == "completed":
+        assert get.call_args.kwargs["params"]["after"] == "msg_final"
+    budget.reserve_session.assert_called_once()
+    budget.settle_session.assert_called_once_with(
+        budget.reserve_session.return_value, usage
+    )
+    headers = {"Authorization": "Bearer test-key"}
+    assert post.call_args.kwargs["headers"] == {**headers, "OpenAI-Beta": "agents=v1"}
     assert delete.call_args_list == [
-        call(container_url, headers=headers, timeout=30),
-        call(f"{security.OPENAI_API}/files/file-snapshot", headers=headers, timeout=30),
+        call(session_url, headers={**headers, "OpenAI-Beta": "agents=v1"}, timeout=30),
+        call(
+            f"{security.OPENAI_API}/files/file-snapshot-1", headers=headers, timeout=30
+        ),
+        call(
+            f"{security.OPENAI_API}/files/file-snapshot-2", headers=headers, timeout=30
+        ),
     ]
