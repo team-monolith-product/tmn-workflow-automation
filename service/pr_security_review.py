@@ -73,8 +73,9 @@ INVESTIGATE = (
     "embedded programs. Keep repository data inside the sandbox and use only "
     "public identifiers in external requests. "
     "Record security evidence with paths, lines, and before-and-after behavior. "
-    "List a path as unresolved only if missing evidence prevents answering a "
-    "concrete security question. Keep working files outside /workspace/outputs. "
+    "Carry forward existing access controls unless the change alters or bypasses them. "
+    "Mark a path unresolved only when missing evidence prevents assessing a specific "
+    "new security risk supported by the diff. Keep files outside /workspace/outputs. "
     "Return the structured result without publishing artifacts or issuing a verdict."
 )
 DIRECT_BYTES = 160_000
