@@ -493,12 +493,6 @@ def register_general_handlers(app):
             "잔여 근무시간 계산",
         ),
         (
-            ("collect-review-stats", "crs"),
-            "scripts.collect_review_stats",
-            "main",
-            "리뷰 통계 수집",
-        ),
-        (
             ("post-scrum-message", "psm"),
             "scripts.post_scrum_message",
             "main",

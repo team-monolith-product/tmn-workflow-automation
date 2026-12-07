@@ -243,15 +243,6 @@ scheduled_jobs:
       day_of_week: mon-fri
     business_day_only: true
 
-  - name: collect_review_stats
-    module: scripts.collect_review_stats
-    function: main
-    cron:
-      hour: 9
-      minute: 0
-      day_of_week: mon-fri
-    business_day_only: false
-
   - name: post_scrum_intro
     module: scripts.post_scrum_intro
     function: main
