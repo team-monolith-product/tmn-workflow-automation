@@ -61,11 +61,17 @@ def test_review_snapshot_contains_pinned_trees_and_no_remote(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "status,complete",
-    [("completed", True), ("completed", False), ("incomplete", True), (None, True)],
+    "status,first_complete,second_complete",
+    [
+        ("completed", True, None),
+        ("completed", False, True),
+        ("completed", False, False),
+        ("incomplete", True, None),
+        (None, True, None),
+    ],
 )
 def test_repository_inspection_requires_completed_sandbox_evidence(
-    tmp_path, monkeypatch, status, complete
+    tmp_path, monkeypatch, status, first_complete, second_complete
 ):
     archive = tmp_path / "repository.zip"
     archive.write_bytes(b"Git snapshot")
@@ -77,29 +83,39 @@ def test_repository_inspection_requires_completed_sandbox_evidence(
     attachment.json.return_value = {"path": "/mnt/data/repository.zip"}
     count = Mock()
     count.json.return_value = {"input_tokens": 100}
-    completed = Mock(status_code=200)
-    result = security.RepositoryInspection(evidence="Added artwork", complete=complete)
-    output = [
-        {
-            "type": "message",
-            "content": [{"type": "output_text", "text": result.model_dump_json()}],
-        },
-    ]
-    if status is not None:
-        output.insert(
-            0,
-            {
-                "type": "code_interpreter_call",
-                "status": status,
-                "container_id": "cntr_locked",
-            },
+    gap = security.InspectionGap(path="art.bin", reason="Unknown encoding")
+
+    def reply(complete):
+        result = security.RepositoryInspection(
+            evidence="Added artwork", unresolved=[] if complete else [gap]
         )
-    completed.json.return_value = {
-        "status": "completed",
-        "output": output,
-        "usage": {},
-    }
-    post = Mock(side_effect=[container, attachment, count, completed])
+        output = [
+            {
+                "type": "message",
+                "content": [{"type": "output_text", "text": result.model_dump_json()}],
+            },
+        ]
+        if status is not None:
+            output.insert(
+                0,
+                {
+                    "type": "code_interpreter_call",
+                    "status": status,
+                    "container_id": "cntr_locked",
+                },
+            )
+        response = Mock(status_code=200)
+        response.json.return_value = {
+            "status": "completed",
+            "output": output,
+            "usage": {},
+        }
+        return response
+
+    responses = [container, attachment, count, reply(first_complete)]
+    if second_complete is not None:
+        responses.extend([count, reply(second_complete)])
+    post = Mock(side_effect=responses)
     delete = Mock()
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
     monkeypatch.setattr(security.requests, "post", post)
@@ -120,24 +136,33 @@ def test_repository_inspection_requires_completed_sandbox_evidence(
         return response
 
     monkeypatch.setattr(security.httpx, "post", upload)
-    if status == "completed" and complete:
+    if status == "completed" and (first_complete or second_complete):
         assert (
             security.inspect_repository(archive, base, merge_base, head, budget)
             == "Added artwork"
         )
     else:
-        with pytest.raises(security.ReviewUnavailable):
+        with pytest.raises(
+            security.ReviewUnavailable,
+            match="art.bin — Unknown encoding" if second_complete is False else None,
+        ):
             security.inspect_repository(archive, base, merge_base, head, budget)
 
-    create_call, attach_call, count_call, review_call = post.call_args_list
+    create_call, attach_call, count_call, review_call, *retry_calls = (
+        post.call_args_list
+    )
     assert create_call.kwargs["json"] == {
         "name": "Terra repository review",
         "memory_limit": "1g",
+        "network_policy": {
+            "type": "allowlist",
+            "allowed_domains": list(security.PUBLIC_REFERENCE_DOMAINS),
+        },
     }
     container_url = f"{create_call.args[0]}/cntr_locked"
     assert attach_call.args == (f"{container_url}/files",)
     assert attach_call.kwargs["json"] == {"file_id": "file-snapshot"}
-    for call in (count_call, review_call):
+    for call in (count_call, review_call, *retry_calls):
         assert call.kwargs["json"]["tools"] == [
             {"type": "code_interpreter", "container": "cntr_locked"}
         ]
@@ -148,8 +173,15 @@ def test_repository_inspection_requires_completed_sandbox_evidence(
         "merge_base": merge_base,
         "head": head,
     }
+    if second_complete is not None:
+        retry = retry_calls[-1].kwargs["json"]
+        assert retry["reasoning"] == {"effort": "high"}
+        assert json.loads(retry["input"])["prior_inspection"]["unresolved"] == [
+            gap.model_dump()
+        ]
+    assert len(retry_calls) == (2 if second_complete is not None else 0)
     budget.charge_sandbox.assert_called_once()
-    budget.settle.assert_called_once()
+    assert budget.settle.call_count == (2 if second_complete is not None else 1)
     headers = create_call.kwargs["headers"]
     assert delete.call_args_list == [
         call(container_url, headers=headers, timeout=30),
