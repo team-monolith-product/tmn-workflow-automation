@@ -7,7 +7,8 @@ import tempfile
 
 from service.pr_security_review import ReviewUnavailable, inspect_binary
 from service.review_budget import ReviewBudget
-from service.review_binary import LIMIT, OpaqueFormat, binary_change
+
+MAX_BLOB_BYTES = 16_000_000
 
 
 @contextmanager
@@ -106,21 +107,13 @@ def render_security_diff(git, base: str, head: str) -> str:
                     if oid == b"0" * 40:
                         return b""
                     sha = oid.decode("ascii")
-                    if int(git("cat-file", "-s", sha)) > LIMIT:
+                    if int(git("cat-file", "-s", sha)) > MAX_BLOB_BYTES:
                         raise ReviewUnavailable("Git 객체가 판독 한도를 초과했습니다.")
                     return git("cat-file", "blob", sha)
 
                 old, new = objects.groups()
-                before = blob(old) if new != b"0" * 40 else b""
-                after = blob(new)
                 try:
-                    evidence = (
-                        binary_change(before, after)
-                        if after
-                        else f"Removed binary object {old.decode()}\n"
-                    )
-                except OpaqueFormat:
-                    evidence = inspect_binary(before, after, ReviewBudget())
+                    evidence = inspect_binary(blob(old), blob(new), ReviewBudget())
                 except ReviewUnavailable as error:
                     path = block.splitlines()[0].decode("utf8", "replace")[:300]
                     raise ReviewUnavailable(f"{path} — {error}") from error

@@ -1,6 +1,7 @@
 from service.db import connect
 
 MONTHLY_NANODOLLARS = 100_000_000_000
+SANDBOX_NANODOLLARS = 30_000_000
 
 
 class BudgetExhausted(RuntimeError):
@@ -9,7 +10,12 @@ class BudgetExhausted(RuntimeError):
 
 class ReviewBudget:
     def reserve(self, inputs: int, outputs: int) -> int:
-        ceiling = inputs * 1250 + outputs * 5000
+        return self._reserve(inputs * 1250 + outputs * 5000)
+
+    def charge_sandbox(self) -> None:
+        self._reserve(SANDBOX_NANODOLLARS, billed=SANDBOX_NANODOLLARS)
+
+    def _reserve(self, ceiling: int, *, billed: int | None = None) -> int:
         with connect() as db:
             period = db.execute(
                 "SELECT date_trunc('month', now() AT TIME ZONE INTERVAL '+09:00')::date AS month"
@@ -26,8 +32,8 @@ class ReviewBudget:
             if not row:
                 raise BudgetExhausted("이번 달 Terra 보안 리뷰 예산에 도달했습니다.")
             return db.execute(
-                "INSERT INTO pr_security_call(period,reserved) VALUES (%s,%s) RETURNING id",
-                (period, ceiling),
+                "INSERT INTO pr_security_call(period,reserved,billed) VALUES (%s,%s,%s) RETURNING id",
+                (period, ceiling, billed),
             ).fetchone()["id"]
 
     def settle(self, call: int, usage: dict, flex: bool) -> None:

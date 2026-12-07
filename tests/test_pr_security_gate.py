@@ -87,6 +87,19 @@ def test_delivery_replay_and_distinct_request(database):
         assert db.execute("select count(*) n from pr_security_job").fetchone()["n"] == 3
 
 
+def test_sandbox_fee_uses_the_shared_review_budget(database, monkeypatch):
+    import service.review_budget as module
+
+    monkeypatch.setattr(module, "MONTHLY_NANODOLLARS", module.SANDBOX_NANODOLLARS)
+    budget = ReviewBudget()
+    budget.charge_sandbox()
+    with pytest.raises(BudgetExhausted):
+        budget.reserve(1, 0)
+    with connect() as db:
+        cost = db.execute("SELECT reserved,billed FROM pr_security_call").fetchone()
+    assert cost["reserved"] == cost["billed"] == module.SANDBOX_NANODOLLARS
+
+
 def test_review_approval_is_current_and_human():
     pr = Mock()
     pr.head.sha = HEAD
