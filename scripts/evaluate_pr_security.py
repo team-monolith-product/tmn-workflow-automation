@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from service.db import connect
-from service.pr_security_git import get_security_diff
+from service.pr_security_git import review_repository
 from service.pr_security_review import review
 from service.review_budget import ReviewBudget
 
@@ -27,7 +27,6 @@ def evaluate(case: dict, token: str, bases: dict[str, str], repeats: int) -> lis
             head = case["sha"]
             key = f"{case['repo']}#{case['number']}@{head}"
             base = case.get("base_sha") or bases[key]
-            diff = get_security_diff(repository, base, head, token)
         else:
             diff = case["content"]
             head = hashlib.sha1(diff.encode()).hexdigest()
@@ -45,9 +44,13 @@ def evaluate(case: dict, token: str, bases: dict[str, str], repeats: int) -> lis
     for n in range(1, repeats + 1):
         row = {"id": case["id"], "trial": n, "expected": case["want"]}
         try:
-            row["actual"] = review(
-                head, diff, case.get("context", ""), ReviewBudget()
-            ).verdict
+            context = case.get("context", "")
+            if "repo" in case:
+                row["actual"] = review_repository(
+                    repository, base, head, token, context=context
+                ).verdict
+            else:
+                row["actual"] = review(head, diff, context, ReviewBudget()).verdict
         except Exception as error:
             row["error"] = str(error)
         rows.append(row)

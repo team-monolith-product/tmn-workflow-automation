@@ -7,9 +7,9 @@ from typing import Any
 from github import Auth, Github, GithubIntegration, UnknownObjectException
 
 from service.db import connect
-from service.pr_security_git import get_security_diff
-from service.pr_security_review import ReviewUnavailable, review
-from service.review_budget import BudgetExhausted, ReviewBudget
+from service.pr_security_git import review_repository
+from service.pr_security_review import ReviewUnavailable
+from service.review_budget import BudgetExhausted
 
 REVIEW_COMMAND = "/security-review"
 CHECK = "보안 검사"
@@ -299,10 +299,9 @@ def complete(job, *, active: bool):
 
 def judge(job, token):
     try:
-        diff = get_security_diff(
+        return review_repository(
             job["repository"], job["base_sha"], job["head_sha"], token
-        )
-        return review(job["head_sha"], diff, "", ReviewBudget()).model_dump()
+        ).model_dump()
     except (ReviewUnavailable, BudgetExhausted) as error:
         return {"verdict": "unavailable", "reason": str(error)}
     except Exception:
