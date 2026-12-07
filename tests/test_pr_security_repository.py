@@ -78,7 +78,10 @@ def test_repository_inspection_requires_completed_sandbox_evidence(
     budget = Mock()
     session_url = f"{security.AGENTS_API}/sess_review"
     response = Mock(status_code=200)
-    response.json.return_value = {"id": "sess_review"}
+    response.json.return_value = {
+        "id": "sess_review",
+        "environment": {"id": "env_review"},
+    }
     post = Mock(return_value=response)
     deleted = Mock(status_code=200)
     delete = Mock(return_value=deleted)
@@ -117,12 +120,15 @@ def test_repository_inspection_requires_completed_sandbox_evidence(
 
     get = Mock(
         side_effect=[
+            reply({"status": "pending"}),
+            reply({"status": "ready"}),
             reply({"data": [turn]}),
             reply({"data": results, "has_more": True, "last_id": "msg_final"}),
             reply({"data": [command], "has_more": False}),
         ]
     )
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    monkeypatch.setattr(security.time, "sleep", Mock())
     monkeypatch.setattr(security.requests, "post", post)
     monkeypatch.setattr(security.requests, "get", get)
     monkeypatch.setattr(security.requests, "delete", delete)
@@ -159,31 +165,30 @@ def test_repository_inspection_requires_completed_sandbox_evidence(
             security.inspect_repository(archive, base, merge_base, head, budget)
 
     assert uploaded == [b"Git snap", b"shot"]
-    assert post.call_args.args == (security.AGENTS_API,)
-    payload = post.call_args.kwargs["json"]
+    created, *attachments, submitted = post.call_args_list
+    assert created.args == (security.AGENTS_API,)
+    payload = created.kwargs["json"]
     assert payload["environment"] == {
         "type": "openai_hosted",
         "container_size": "small",
         "network": {"access": "enabled"},
-        "files": [
-            {
-                "type": "file_id",
-                "file_id": f"file-snapshot-{index + 1}",
-                "path": f"/workspace/repository.zip.{index:06d}",
-            }
-            for index in range(2)
-        ],
-        "setup_commands": [
-            {
-                "command": "cat /workspace/repository.zip.[0-9]* > /workspace/repository.zip "
-                "&& rm -- /workspace/repository.zip.[0-9]*"
-            }
-        ],
     }
     assert payload["agent"]["service_tier"] == "flex"
     assert payload["spend_control"] == {"limit": security.SANDBOX_SESSION_CENTS}
-    assert json.loads(payload["input"]) == {
+    paths = [f"/workspace/repository.zip.{index:06d}" for index in range(2)]
+    assert [item.kwargs["json"] for item in attachments] == [
+        {"type": "file_id", "file_id": f"file-snapshot-{index + 1}", "path": path}
+        for index, path in enumerate(paths)
+    ]
+    assert all(
+        item.args == (f"{security.OPENAI_API}/agents/environments/env_review/files",)
+        for item in attachments
+    )
+    assert submitted.args == (f"{session_url}/events",)
+    message = submitted.kwargs["json"]["events"][0]["input"][0]
+    assert json.loads(message["content"][0]["text"]) == {
         "archive": "/workspace/repository.zip",
+        "archive_parts": paths,
         "base": base,
         "merge_base": merge_base,
         "head": head,

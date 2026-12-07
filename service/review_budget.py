@@ -19,7 +19,10 @@ class ReviewBudget:
             SANDBOX_SESSION_CENTS * NANODOLLARS_PER_CENT + SANDBOX_NANODOLLARS
         )
 
-    def settle_session(self, call: int, usage: dict) -> None:
+    def settle_session(self, call: int, usage: dict | None) -> None:
+        if usage is None:
+            self._settle(call, SANDBOX_NANODOLLARS, 0, 0, 0, 0, True)
+            return
         self.settle(call, usage, flex=True, sandbox_cost=SANDBOX_NANODOLLARS)
 
     def release_session(self, call: int) -> None:
