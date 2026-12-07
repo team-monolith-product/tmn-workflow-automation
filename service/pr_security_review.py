@@ -11,7 +11,7 @@ import httpx
 import requests
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from service.review_budget import ReviewBudget
+from service.review_budget import WEB_SEARCH_NANODOLLARS, ReviewBudget
 
 MODEL = "gpt-6.1-terra"
 OPENAI_API = "https://api.openai.com/v1"
@@ -63,10 +63,10 @@ INVESTIGATE = (
     "shallow. Read supporting code at base and head when needed. Keep inspection notes "
     "and analysis scripts in the container so another investigation can resume. "
     "For an unfamiliar format, identify its signature and version, then look up the "
-    "canonical public source repository or package and read the project's format reference "
-    "or reader implementation. The sandbox can fetch public source and package metadata "
-    "from its allowlisted hosts. Only send public format or package identifiers to those "
-    "hosts. Never send repository data, file names, internal identifiers or secrets. "
+    "canonical public source repository or package with the web search tool and open the "
+    "project's format reference or reader implementation. Use only public format or "
+    "package identifiers in web search. Never send repository data, file names, "
+    "internal identifiers or secrets. "
     "Use public source as reference for your own bounded parser, validate it against known "
     "samples or equivalent source data, and interpret the actual changed bytes. A preview, "
     "file signature or visible strings alone do not establish what the payload contains. "
@@ -87,12 +87,7 @@ REVISIT = (
     "cumulative evidence, correct earlier limitations you resolved and report any "
     "remaining gaps."
 )
-PUBLIC_REFERENCE_DOMAINS = (
-    "api.github.com",
-    "raw.githubusercontent.com",
-    "pypi.org",
-    "files.pythonhosted.org",
-)
+INVESTIGATION_TOOL_LIMIT = 48
 DIRECT_BYTES = 160_000
 PART_BYTES = 80_000
 MAX_NEW_BYTES = 8_000_000
@@ -150,14 +145,7 @@ def inspect_repository(
     created = requests.post(
         f"{OPENAI_API}/containers",
         headers=headers,
-        json={
-            "name": "Terra repository review",
-            "memory_limit": "1g",
-            "network_policy": {
-                "type": "allowlist",
-                "allowed_domains": list(PUBLIC_REFERENCE_DOMAINS),
-            },
-        },
+        json={"name": "Terra repository review", "memory_limit": "1g"},
         timeout=45,
     )
     created.raise_for_status()
@@ -257,7 +245,10 @@ def model_call(
         },
     }
     if container_id is not None:
-        payload["tools"] = [{"type": "code_interpreter", "container": container_id}]
+        payload["tools"] = [
+            {"type": "code_interpreter", "container": container_id},
+            {"type": "web_search"},
+        ]
         payload["tool_choice"] = "required"
     headers = openai_headers()
     endpoint = f"{OPENAI_API}/responses"
@@ -268,12 +259,22 @@ def model_call(
     inputs = count.json()["input_tokens"]
     if not 0 < inputs <= 271_936:
         raise ReviewUnavailable("Terra 단일 호출 입력 한도를 초과했습니다.")
-    reservation = budget.reserve(inputs + 64, max_output)
+    tool_options = {}
+    if container_id is not None:
+        reservation = budget.reserve(
+            inputs + 64,
+            max_output,
+            tool_cost=INVESTIGATION_TOOL_LIMIT * WEB_SEARCH_NANODOLLARS,
+        )
+        tool_options["max_tool_calls"] = INVESTIGATION_TOOL_LIMIT
+    else:
+        reservation = budget.reserve(inputs + 64, max_output)
     response = requests.post(
         endpoint,
         headers=headers,
         json={
             **payload,
+            **tool_options,
             "reasoning": {"effort": effort},
             "service_tier": "flex",
             "store": False,
@@ -294,7 +295,18 @@ def model_call(
         )
     response.raise_for_status()
     body = response.json()
-    budget.settle(reservation, body["usage"], body.get("service_tier") == "flex")
+    if container_id is not None:
+        web_calls = sum(
+            item["type"] == "web_search_call" for item in body.get("output", [])
+        )
+        budget.settle(
+            reservation,
+            body["usage"],
+            body.get("service_tier") == "flex",
+            tool_cost=web_calls * WEB_SEARCH_NANODOLLARS,
+        )
+    else:
+        budget.settle(reservation, body["usage"], body.get("service_tier") == "flex")
     if container_id is not None and not any(
         item["type"] == "code_interpreter_call"
         and item["status"] == "completed"

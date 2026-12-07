@@ -2,6 +2,7 @@ from service.db import connect
 
 MONTHLY_NANODOLLARS = 100_000_000_000
 SANDBOX_NANODOLLARS = 30_000_000
+WEB_SEARCH_NANODOLLARS = 10_000_000
 
 
 class BudgetExhausted(RuntimeError):
@@ -9,8 +10,8 @@ class BudgetExhausted(RuntimeError):
 
 
 class ReviewBudget:
-    def reserve(self, inputs: int, outputs: int) -> int:
-        return self._reserve(inputs * 1250 + outputs * 5000)
+    def reserve(self, inputs: int, outputs: int, *, tool_cost: int = 0) -> int:
+        return self._reserve(inputs * 1250 + outputs * 5000 + tool_cost)
 
     def charge_sandbox(self) -> None:
         self._reserve(SANDBOX_NANODOLLARS, billed=SANDBOX_NANODOLLARS)
@@ -36,7 +37,7 @@ class ReviewBudget:
                 (period, ceiling, billed),
             ).fetchone()["id"]
 
-    def settle(self, call: int, usage: dict, flex: bool) -> None:
+    def settle(self, call: int, usage: dict, flex: bool, *, tool_cost: int = 0) -> None:
         details = usage["input_tokens_details"]
         cached = details["cached_tokens"]
         written = details.get("cache_write_tokens", usage["input_tokens"] - cached)
@@ -47,6 +48,7 @@ class ReviewBudget:
         billed = ordinary * 1000 + written * 1250 + cached * 50 + outputs * 5000
         if flex:
             billed = (billed + 1) // 2
+        billed += tool_cost
         with connect() as db:
             row = db.execute(
                 "UPDATE pr_security_call SET billed=%s,input_tokens=%s,cached_tokens=%s,cache_write_tokens=%s,output_tokens=%s,flex=%s "

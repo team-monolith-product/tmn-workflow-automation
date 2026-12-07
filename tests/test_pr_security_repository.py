@@ -90,6 +90,7 @@ def test_repository_inspection_requires_completed_sandbox_evidence(
             evidence="Added artwork", unresolved=[] if complete else [gap]
         )
         output = [
+            {"type": "web_search_call", "status": "completed"},
             {
                 "type": "message",
                 "content": [{"type": "output_text", "text": result.model_dump_json()}],
@@ -154,17 +155,14 @@ def test_repository_inspection_requires_completed_sandbox_evidence(
     assert create_call.kwargs["json"] == {
         "name": "Terra repository review",
         "memory_limit": "1g",
-        "network_policy": {
-            "type": "allowlist",
-            "allowed_domains": list(security.PUBLIC_REFERENCE_DOMAINS),
-        },
     }
     container_url = f"{create_call.args[0]}/cntr_locked"
     assert attach_call.args == (f"{container_url}/files",)
     assert attach_call.kwargs["json"] == {"file_id": "file-snapshot"}
     for call in (count_call, review_call, *retry_calls):
         assert call.kwargs["json"]["tools"] == [
-            {"type": "code_interpreter", "container": "cntr_locked"}
+            {"type": "code_interpreter", "container": "cntr_locked"},
+            {"type": "web_search"},
         ]
         assert call.kwargs["json"]["tool_choice"] == "required"
     assert json.loads(review_call.kwargs["json"]["input"]) == {
@@ -180,8 +178,14 @@ def test_repository_inspection_requires_completed_sandbox_evidence(
             gap.model_dump()
         ]
     assert len(retry_calls) == (2 if second_complete is not None else 0)
+    assert (
+        review_call.kwargs["json"]["max_tool_calls"]
+        == security.INVESTIGATION_TOOL_LIMIT
+    )
     budget.charge_sandbox.assert_called_once()
     assert budget.settle.call_count == (2 if second_complete is not None else 1)
+    for charge in budget.settle.call_args_list:
+        assert charge.kwargs["tool_cost"] == security.WEB_SEARCH_NANODOLLARS
     headers = create_call.kwargs["headers"]
     assert delete.call_args_list == [
         call(container_url, headers=headers, timeout=30),
