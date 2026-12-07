@@ -381,7 +381,7 @@ def test_request_pins_current_head_and_uses_its_own_destination(gate, command):
     pr_security.queue_request(9, inputs)
     assert pr_security.work_once()
     gate.model.assert_called_once_with(
-        REPO, target if command == "deploy" else BASE, HEAD, "opaque", source_token=ANY
+        REPO, target if command == "deploy" else BASE, HEAD, "opaque", source=ANY
     )
     if command == "review":
         gate.repo.get_branch.assert_not_called()
@@ -474,7 +474,7 @@ def test_old_button_never_requests_review_for_new_commit(gate):
     )
     assert pr_security.work_once()
     gate.model.assert_called_once_with(
-        REPO, BASE, gate.pr.head.sha, "opaque", source_token=ANY
+        REPO, BASE, gate.pr.head.sha, "opaque", source=ANY
     )
 
 
@@ -512,3 +512,29 @@ def test_outside_comment_cannot_spend_budget_or_deploy(gate, command):
     assert not pr_security.work_once()
     gate.deploy.assert_not_called()
     gate.model.assert_not_called()
+
+
+@pytest.mark.parametrize("unavailable", [False, True])
+def test_judge_does_not_publish_private_supporting_source(monkeypatch, unavailable):
+    from service.pr_security_review import CommitSecurityReview, SecurityFinding
+
+    def review(*args, source):
+        source.used_private_support = True
+        if unavailable:
+            raise pr_security.ReviewUnavailable("private supporting text")
+        return CommitSecurityReview(
+            head_sha=HEAD,
+            verdict="hold",
+            findings=[
+                SecurityFinding(file="p", line=1, impact="private supporting text")
+            ],
+        )
+
+    monkeypatch.setattr(pr_security, "review_repository", review)
+    result = pr_security.judge(
+        {"repository": REPO, "base_sha": BASE, "head_sha": HEAD, "installation": 9},
+        "pr-token",
+    )
+    assert result["verdict"] == ("unavailable" if unavailable else "hold")
+    assert "private supporting text" not in result["reason"]
+    assert "findings" not in result

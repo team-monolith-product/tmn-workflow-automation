@@ -43,6 +43,7 @@ def test_repository_source_searches_organization_and_pins_reads(monkeypatch):
                     }
                 }
             ),
+            Mock(**{"json.return_value": {"visibility": "private"}}),
             Mock(**{"json.return_value": {"sha": sha}}),
             Mock(
                 **{
@@ -78,7 +79,8 @@ def test_repository_source_searches_organization_and_pins_reads(monkeypatch):
         "content": "source",
     }
 
-    _, search_call, resolve, contents = get.call_args_list
+    assert lookup.used_private_support
+    _, search_call, _, resolve, contents = get.call_args_list
     assert search_call.kwargs["params"]["q"] == "handler org:team-monolith-product"
     assert resolve.args[0].endswith("/team-monolith-product/backend/commits/develop")
     assert contents.kwargs["params"] == {"ref": sha}
@@ -112,6 +114,7 @@ def test_public_review_cannot_search_or_read_private_source(monkeypatch):
         action("read_repository_file", {"repository": "backend", "path": "src/api.py"})
     )
     assert not result["success"]
+    assert not lookup.used_private_support
     assert get.call_count == 3
     assert get.call_args.args == ("/repos/team-monolith-product/backend",)
 

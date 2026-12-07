@@ -59,6 +59,8 @@ class RepositorySource:
     def __init__(self, repository: str, issue_token: Callable[[], str]):
         self.repository = repository
         self.issue_token = issue_token
+        self.used_private_support = False
+        self.visibilities: dict[str, str] = {}
 
     @cached_property
     def token(self) -> str:
@@ -77,9 +79,13 @@ class RepositorySource:
         response.raise_for_status()
         return response.json()
 
-    @cached_property
-    def allow_private(self) -> bool:
-        return self.get(f"/repos/{self.repository}")["visibility"] == "private"
+    def visibility(self, repository: str) -> str:
+        repository = repository.lower()
+        if repository not in self.visibilities:
+            self.visibilities[repository] = self.get(f"/repos/{repository}")[
+                "visibility"
+            ]
+        return self.visibilities[repository]
 
     def search(self, args: SearchRepositoryCode) -> dict:
         if not args.query.strip():
@@ -89,21 +95,28 @@ class RepositorySource:
             if args.repository
             else f"org:{ORGANIZATION}"
         )
-        allow_private = self.allow_private
+        allow_private = self.visibility(self.repository) == "private"
         data = self.get(
             "/search/code",
             q=f"{args.query.strip()} {scope}",
             per_page=10 if allow_private else 30,
         )
+        matches = [
+            item
+            for item in data["items"]
+            if item["repository"]["full_name"].lower().startswith(f"{ORGANIZATION}/")
+            and (allow_private or not item["repository"].get("private", True))
+        ][:10]
+        self.used_private_support |= any(
+            item["repository"].get("private", True)
+            and item["repository"]["full_name"].lower() != self.repository.lower()
+            for item in matches
+        )
         return {
             "results": [
                 {"repository": item["repository"]["name"], "path": item["path"]}
-                for item in data["items"]
-                if item["repository"]["full_name"]
-                .lower()
-                .startswith(f"{ORGANIZATION}/")
-                and (allow_private or not item["repository"].get("private", True))
-            ][:10]
+                for item in matches
+            ]
         }
 
     def read(self, args: ReadRepositoryFile) -> dict:
@@ -113,8 +126,12 @@ class RepositorySource:
             or any(ord(char) < 32 for char in args.path)
         ):
             raise ValueError("A relative repository file path is required.")
-        repository = f"/repos/{ORGANIZATION}/{args.repository}"
-        if not self.allow_private and self.get(repository)["visibility"] != "public":
+        full_name = f"{ORGANIZATION}/{args.repository}"
+        repository = f"/repos/{full_name}"
+        supporting = full_name.lower() != self.repository.lower()
+        review_visibility = self.visibility(self.repository)
+        visibility = self.visibility(full_name)
+        if review_visibility != "private" and visibility != "public":
             raise ValueError(
                 "This review can read public supporting repositories only."
             )
@@ -130,6 +147,7 @@ class RepositorySource:
         source = base64.b64decode(blob["content"]).decode()
         if "\0" in source:
             raise ValueError("The source must be a text file.")
+        self.used_private_support |= supporting and visibility != "public"
         return {
             "repository": args.repository,
             "path": args.path,

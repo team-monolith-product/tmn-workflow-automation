@@ -1,5 +1,4 @@
 import base64
-from collections.abc import Callable
 from contextlib import contextmanager
 import os
 from pathlib import Path
@@ -57,7 +56,7 @@ def review_repository(
     token: str,
     *,
     context: str = "",
-    source_token: Callable[[], str] | None = None,
+    source: RepositorySource | None = None,
 ) -> CommitSecurityReview:
     if not all(re.fullmatch(r"[0-9a-f]{40}", oid) for oid in (base, head)):
         raise ValueError("Invalid GitHub change identity")
@@ -66,7 +65,7 @@ def review_repository(
         repository, token
     ) as git, tempfile.TemporaryDirectory() as work:
         archive, merge_base = package_repository(git, base, head, Path(work))
-        source = RepositorySource(repository, source_token or (lambda: token))
+        source = source or RepositorySource(repository, lambda: token)
         evidence = inspect_repository(archive, base, merge_base, head, budget, source)
     return review(head, evidence, context, budget)
 
