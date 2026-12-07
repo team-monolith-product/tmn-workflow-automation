@@ -318,6 +318,34 @@ def test_push_during_review_cannot_publish_success_or_deploy(gate):
     gate.deploy.assert_not_called()
 
 
+def test_fresh_pr_review_publishes_pass_after_a_held_check(gate):
+    from service.pr_security_review import CommitSecurityReview
+
+    inputs = {
+        "repository": REPO,
+        "issue_number": "5",
+        "comment_id": "45",
+        "actor": "dev",
+        "command": "review",
+    }
+    pr_security.queue_request(9, inputs)
+    assert pr_security.work_once()
+    assert gate.checks[1].conclusion == "action_required"
+
+    gate.model.return_value = CommitSecurityReview(
+        head_sha=HEAD, verdict="pass", findings=[]
+    )
+    pr_security.queue_request(9, {**inputs, "comment_id": "46"})
+    assert pr_security.work_once()
+
+    assert gate.model.call_count == 2
+    assert gate.checks[1].conclusion == "action_required"
+    assert gate.checks[2].status == "completed"
+    assert gate.checks[2].conclusion == "success"
+    assert gate.checks[2].output.title == pr_security.AI_PASS
+    gate.deploy.assert_not_called()
+
+
 def test_fresh_pass_does_not_bypass_held_change_via_deploy(gate):
     from service.pr_security_review import CommitSecurityReview
 
