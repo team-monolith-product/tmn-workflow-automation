@@ -31,7 +31,7 @@ This file provides guidance to coding agents when working with code in this repo
   - Use `| None` syntax instead of Optional types (e.g., `str | None` instead of `Optional[str]`)
 - **Naming**:
   - snake_case for functions/variables, UPPER_SNAKE_CASE for constants
-  - File names should use verb_noun.py format (e.g., collect_review_stats.py, notify_worktime_left.py)
+  - File names should use verb_noun.py format (e.g., notify_worktime_left.py)
 - **API Design**:
   - API functions should follow the `{method}_{resource}` naming pattern (e.g., `get_event_codes`, `get_worktime`)
   - API functions should return raw JSON responses without transformations
