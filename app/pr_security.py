@@ -297,10 +297,21 @@ def complete(job, *, active: bool):
     )
 
 
+def read_installation_source(installation: int) -> str:
+    from app.github_deploy import app_auth
+
+    with GithubIntegration(auth=app_auth(), timeout=12) as github:
+        return github.get_access_token(installation, {"contents": "read"}).token
+
+
 def judge(job, token):
     try:
         return review_repository(
-            job["repository"], job["base_sha"], job["head_sha"], token
+            job["repository"],
+            job["base_sha"],
+            job["head_sha"],
+            token,
+            source_token=lambda: read_installation_source(job["installation"]),
         ).model_dump()
     except (ReviewUnavailable, BudgetExhausted) as error:
         return {"verdict": "unavailable", "reason": str(error)}

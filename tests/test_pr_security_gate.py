@@ -2,7 +2,7 @@ import os
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import ANY, Mock
 from uuid import uuid4
 
 import psycopg
@@ -306,7 +306,7 @@ def test_obsolete_deploy_does_not_start_review(gate, changed):
 
 
 def test_push_during_review_cannot_publish_success_or_deploy(gate):
-    def move(*args):
+    def move(*args, **kwargs):
         gate.pr.head.sha = "c" * 40
         return gate.model.return_value
 
@@ -381,7 +381,7 @@ def test_request_pins_current_head_and_uses_its_own_destination(gate, command):
     pr_security.queue_request(9, inputs)
     assert pr_security.work_once()
     gate.model.assert_called_once_with(
-        REPO, target if command == "deploy" else BASE, HEAD, "opaque"
+        REPO, target if command == "deploy" else BASE, HEAD, "opaque", source_token=ANY
     )
     if command == "review":
         gate.repo.get_branch.assert_not_called()
@@ -473,7 +473,9 @@ def test_old_button_never_requests_review_for_new_commit(gate):
         "check_run", button(2, gate.pr.head.sha)
     )
     assert pr_security.work_once()
-    gate.model.assert_called_once_with(REPO, BASE, gate.pr.head.sha, "opaque")
+    gate.model.assert_called_once_with(
+        REPO, BASE, gate.pr.head.sha, "opaque", source_token=ANY
+    )
 
 
 def test_base_can_advance_before_click_and_moving_during_review_restores_button(gate):
@@ -481,7 +483,7 @@ def test_base_can_advance_before_click_and_moving_during_review_restores_button(
     gate.pr.base.sha = "c" * 40
     assert pr_security.refresh_requested_checks("check_run", button())
 
-    def advance(*args):
+    def advance(*args, **kwargs):
         gate.pr.base.sha = "d" * 40
         return gate.model.return_value
 

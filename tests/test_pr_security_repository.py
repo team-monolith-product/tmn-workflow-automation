@@ -76,6 +76,7 @@ def test_repository_inspection_requires_completed_sandbox_evidence(
     archive.write_bytes(b"Git snapshot")
     base, merge_base, head = "a" * 40, "b" * 40, "c" * 40
     budget = Mock()
+    source = Mock()
     session_url = f"{security.AGENTS_API}/sess_review"
     response = Mock(status_code=200)
     response.json.return_value = {
@@ -153,7 +154,7 @@ def test_repository_inspection_requires_completed_sandbox_evidence(
     monkeypatch.setattr(security.httpx, "post", upload)
     if status == "completed" and executed and not unresolved:
         assert (
-            security.inspect_repository(archive, base, merge_base, head, budget)
+            security.inspect_repository(archive, base, merge_base, head, budget, source)
             == "Added artwork"
         )
     else:
@@ -162,7 +163,7 @@ def test_repository_inspection_requires_completed_sandbox_evidence(
             "completed": "art.bin — Unknown encoding" if unresolved else "실행 증거",
         }[status]
         with pytest.raises(security.ReviewUnavailable, match=error):
-            security.inspect_repository(archive, base, merge_base, head, budget)
+            security.inspect_repository(archive, base, merge_base, head, budget, source)
 
     assert uploaded == [b"Git snap", b"shot"]
     created, *attachments, submitted = post.call_args_list
@@ -171,9 +172,10 @@ def test_repository_inspection_requires_completed_sandbox_evidence(
     assert payload["environment"] == {
         "type": "openai_hosted",
         "container_size": "small",
-        "network": {"access": "enabled"},
+        "network": {"access": "disabled"},
     }
     assert payload["agent"]["service_tier"] == "flex"
+    assert payload["agent"]["tools"] == security.REPOSITORY_TOOLS
     assert payload["spend_control"] == {"limit": security.SANDBOX_SESSION_CENTS}
     paths = [f"/workspace/repository.zip.{index:06d}" for index in range(2)]
     assert [item.kwargs["json"] for item in attachments] == [
@@ -210,3 +212,41 @@ def test_repository_inspection_requires_completed_sandbox_evidence(
             f"{security.OPENAI_API}/files/file-snapshot-2", headers=headers, timeout=30
         ),
     ]
+
+
+def test_repository_turn_returns_each_tool_result_once(monkeypatch):
+    session_url = f"{security.AGENTS_API}/sess_review"
+    turn = {"id": "turn_review", "status": "in_progress"}
+    action = {
+        "type": "function_call",
+        "turn_id": turn["id"],
+        "call_id": "call_source",
+        "name": "search_repository_code",
+        "arguments": {"query": "all_activities_completed"},
+    }
+    waiting = {"status": "requires_action", "required_actions": [action]}
+    done = {**turn, "status": "completed", "usage": {}}
+
+    get = Mock(
+        side_effect=[
+            Mock(**{"json.return_value": {"data": [turn]}}),
+            Mock(**{"json.return_value": waiting}),
+            Mock(**{"json.return_value": {"data": [turn]}}),
+            Mock(**{"json.return_value": waiting}),
+            Mock(**{"json.return_value": {"data": [done]}}),
+        ]
+    )
+    post = Mock()
+    source = Mock()
+    monkeypatch.setattr(security.requests, "get", get)
+    monkeypatch.setattr(security.requests, "post", post)
+    monkeypatch.setattr(security.time, "sleep", Mock())
+
+    assert security.wait_for_repository_turn(session_url, {}, source) == done
+    source.tool_result.assert_called_once_with(action)
+    post.assert_called_once_with(
+        f"{session_url}/events",
+        headers={},
+        json={"events": [source.tool_result.return_value]},
+        timeout=30,
+    )
