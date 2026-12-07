@@ -419,7 +419,7 @@ def process(job) -> None:
                 or "Terra가 변경을 검토했습니다."
             )
 
-            if passed:
+            if deploy and passed:
                 prior = outstanding_hold(repo, job, check.id)
                 if prior is not None:
                     passed = False
