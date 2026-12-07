@@ -1,6 +1,6 @@
 import json
 import subprocess
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 from zipfile import ZipFile
 
 import pytest
@@ -73,6 +73,8 @@ def test_repository_inspection_requires_completed_sandbox_evidence(
     budget = Mock()
     container = Mock()
     container.json.return_value = {"id": "cntr_locked"}
+    attachment = Mock()
+    attachment.json.return_value = {"path": "/mnt/data/repository.zip"}
     count = Mock()
     count.json.return_value = {"input_tokens": 100}
     completed = Mock(status_code=200)
@@ -97,19 +99,24 @@ def test_repository_inspection_requires_completed_sandbox_evidence(
         "output": output,
         "usage": {},
     }
-    post = Mock(side_effect=[container, count, completed])
+    post = Mock(side_effect=[container, attachment, count, completed])
     delete = Mock()
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
     monkeypatch.setattr(security.requests, "post", post)
     monkeypatch.setattr(security.requests, "delete", delete)
 
-    def upload(url, *, headers, files, timeout):
-        assert url.endswith("/containers/cntr_locked/files")
+    def upload(url, *, headers, data, files, timeout):
+        assert url == f"{security.OPENAI_API}/files"
+        assert data == {
+            "purpose": "user_data",
+            "expires_after[anchor]": "created_at",
+            "expires_after[seconds]": "3600",
+        }
         filename, stream, media_type = files["file"]
         assert filename == "repository.zip" and media_type == "application/zip"
         assert stream.read() == b"Git snapshot"
         response = Mock()
-        response.json.return_value = {"path": "/mnt/data/repository.zip"}
+        response.json.return_value = {"id": "file-snapshot"}
         return response
 
     monkeypatch.setattr(security.httpx, "post", upload)
@@ -122,11 +129,14 @@ def test_repository_inspection_requires_completed_sandbox_evidence(
         with pytest.raises(security.ReviewUnavailable):
             security.inspect_repository(archive, base, merge_base, head, budget)
 
-    create_call, count_call, review_call = post.call_args_list
+    create_call, attach_call, count_call, review_call = post.call_args_list
     assert create_call.kwargs["json"] == {
         "name": "Terra repository review",
         "memory_limit": "1g",
     }
+    container_url = f"{create_call.args[0]}/cntr_locked"
+    assert attach_call.args == (f"{container_url}/files",)
+    assert attach_call.kwargs["json"] == {"file_id": "file-snapshot"}
     for call in (count_call, review_call):
         assert call.kwargs["json"]["tools"] == [
             {"type": "code_interpreter", "container": "cntr_locked"}
@@ -140,5 +150,8 @@ def test_repository_inspection_requires_completed_sandbox_evidence(
     }
     budget.charge_sandbox.assert_called_once()
     budget.settle.assert_called_once()
-    delete.assert_called_once()
-    assert delete.call_args.args == (create_call.args[0] + "/cntr_locked",)
+    headers = create_call.kwargs["headers"]
+    assert delete.call_args_list == [
+        call(container_url, headers=headers, timeout=30),
+        call(f"{security.OPENAI_API}/files/file-snapshot", headers=headers, timeout=30),
+    ]

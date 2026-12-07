@@ -113,15 +113,30 @@ def inspect_repository(
     created.raise_for_status()
     container_id = created.json()["id"]
     container_url = f"{OPENAI_API}/containers/{container_id}"
+    file_url = None
     try:
         with archive.open("rb") as snapshot:
             uploaded = httpx.post(
-                f"{container_url}/files",
+                f"{OPENAI_API}/files",
                 headers=headers,
+                data={
+                    "purpose": "user_data",
+                    "expires_after[anchor]": "created_at",
+                    "expires_after[seconds]": "3600",
+                },
                 files={"file": ("repository.zip", snapshot, "application/zip")},
                 timeout=180,
             )
             uploaded.raise_for_status()
+        file_id = uploaded.json()["id"]
+        file_url = f"{OPENAI_API}/files/{file_id}"
+        attached = requests.post(
+            f"{container_url}/files",
+            headers=headers,
+            json={"file_id": file_id},
+            timeout=90,
+        )
+        attached.raise_for_status()
         result = model_call(
             "Use Code Interpreter to unpack the provided bare Git repository and use Git "
             "to inspect every changed path from merge_base to head. The pinned base, merge "
@@ -138,7 +153,7 @@ def inspect_repository(
             "issue a verdict.",
             json.dumps(
                 {
-                    "archive": uploaded.json()["path"],
+                    "archive": attached.json()["path"],
                     "base": base,
                     "merge_base": merge_base,
                     "head": head,
@@ -150,14 +165,15 @@ def inspect_repository(
             container_id=container_id,
         )
     finally:
-        try:
-            requests.delete(
-                container_url, headers=headers, timeout=30
-            ).raise_for_status()
-        except requests.RequestException:
-            LOG.warning(
-                "Could not delete Terra sandbox %s", container_id, exc_info=True
-            )
+        for resource in filter(None, (container_url, file_url)):
+            try:
+                requests.delete(
+                    resource, headers=headers, timeout=30
+                ).raise_for_status()
+            except requests.RequestException:
+                LOG.warning(
+                    "Could not delete Terra resource %s", resource, exc_info=True
+                )
     if not result.complete:
         raise ReviewUnavailable(
             f"Terra가 저장소 변경을 모두 확인하지 못했습니다. {result.evidence}"
