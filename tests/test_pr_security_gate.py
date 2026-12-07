@@ -87,17 +87,30 @@ def test_delivery_replay_and_distinct_request(database):
         assert db.execute("select count(*) n from pr_security_job").fetchone()["n"] == 3
 
 
-def test_sandbox_fee_uses_the_shared_review_budget(database, monkeypatch):
+def test_sandbox_session_uses_the_shared_review_budget(database, monkeypatch):
     import service.review_budget as module
 
-    monkeypatch.setattr(module, "MONTHLY_NANODOLLARS", module.SANDBOX_NANODOLLARS)
+    ceiling = (
+        module.SANDBOX_SESSION_CENTS * module.NANODOLLARS_PER_CENT
+        + module.SANDBOX_NANODOLLARS
+    )
+    monkeypatch.setattr(module, "MONTHLY_NANODOLLARS", ceiling)
     budget = ReviewBudget()
-    budget.charge_sandbox()
+    session = budget.reserve_session()
     with pytest.raises(BudgetExhausted):
         budget.reserve(1, 0)
+    budget.settle_session(
+        session,
+        {
+            "input_tokens": 1000,
+            "output_tokens": 0,
+            "input_tokens_details": {"cached_tokens": 0},
+        },
+    )
     with connect() as db:
         cost = db.execute("SELECT reserved,billed FROM pr_security_call").fetchone()
-    assert cost["reserved"] == cost["billed"] == module.SANDBOX_NANODOLLARS
+    assert cost["reserved"] == ceiling
+    assert cost["billed"] == module.SANDBOX_NANODOLLARS + 625_000
 
 
 def test_review_approval_is_current_and_human():
