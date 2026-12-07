@@ -9,6 +9,7 @@ from github import Auth, Github, GithubIntegration, UnknownObjectException
 from service.db import connect
 from service.pr_security_git import review_repository
 from service.pr_security_review import ReviewUnavailable
+from service.pr_security_source import RepositorySource
 from service.review_budget import BudgetExhausted
 
 REVIEW_COMMAND = "/security-review"
@@ -297,13 +298,34 @@ def complete(job, *, active: bool):
     )
 
 
+def read_installation_source(installation: int) -> str:
+    from app.github_deploy import app_auth
+
+    with GithubIntegration(auth=app_auth(), timeout=12) as github:
+        return github.get_access_token(installation, {"contents": "read"}).token
+
+
 def judge(job, token):
+    source = RepositorySource(
+        job["repository"], lambda: read_installation_source(job["installation"])
+    )
     try:
-        return review_repository(
-            job["repository"], job["base_sha"], job["head_sha"], token
-        ).model_dump()
+        result = review_repository(
+            job["repository"], job["base_sha"], job["head_sha"], token, source=source
+        )
+        if result.verdict == "hold" and source.used_private_support:
+            return {
+                "verdict": "hold",
+                "reason": "비공개 저장소를 참조한 보안 검사에서 동료 확인이 필요합니다.",
+            }
+        return result.model_dump()
     except (ReviewUnavailable, BudgetExhausted) as error:
-        return {"verdict": "unavailable", "reason": str(error)}
+        reason = (
+            "비공개 저장소를 참조했으나 보안 판정을 완료하지 못했습니다."
+            if source.used_private_support
+            else str(error)
+        )
+        return {"verdict": "unavailable", "reason": reason}
     except Exception:
         if job["attempts"] < 1:
             raise

@@ -8,6 +8,7 @@ import tempfile
 from zipfile import ZipFile
 
 from service.pr_security_review import CommitSecurityReview, inspect_repository, review
+from service.pr_security_source import RepositorySource
 from service.review_budget import ReviewBudget
 
 
@@ -49,7 +50,13 @@ def open_repository(repository: str, token: str):
 
 
 def review_repository(
-    repository: str, base: str, head: str, token: str, *, context: str = ""
+    repository: str,
+    base: str,
+    head: str,
+    token: str,
+    *,
+    context: str = "",
+    source: RepositorySource | None = None,
 ) -> CommitSecurityReview:
     if not all(re.fullmatch(r"[0-9a-f]{40}", oid) for oid in (base, head)):
         raise ValueError("Invalid GitHub change identity")
@@ -58,7 +65,8 @@ def review_repository(
         repository, token
     ) as git, tempfile.TemporaryDirectory() as work:
         archive, merge_base = package_repository(git, base, head, Path(work))
-        evidence = inspect_repository(archive, base, merge_base, head, budget)
+        source = source or RepositorySource(repository, lambda: token)
+        evidence = inspect_repository(archive, base, merge_base, head, budget, source)
     return review(head, evidence, context, budget)
 
 
