@@ -106,7 +106,7 @@ def test_public_review_cannot_search_or_read_private_source(monkeypatch):
 
     search = lookup.tool_result(action("search_repository_code", {"query": "handler"}))
     assert json.loads(search["output"]) == {"results": []}
-    assert get.call_args.kwargs["q"].endswith(" is:public")
+    assert get.call_args.kwargs["q"] == "handler org:team-monolith-product"
 
     result = lookup.tool_result(
         action("read_repository_file", {"repository": "backend", "path": "src/api.py"})

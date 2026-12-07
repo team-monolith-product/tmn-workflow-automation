@@ -90,10 +90,11 @@ class RepositorySource:
             else f"org:{ORGANIZATION}"
         )
         allow_private = self.allow_private
-        query = f"{args.query.strip()} {scope}"
-        if not allow_private:
-            query += " is:public"
-        data = self.get("/search/code", q=query, per_page=10)
+        data = self.get(
+            "/search/code",
+            q=f"{args.query.strip()} {scope}",
+            per_page=10 if allow_private else 30,
+        )
         return {
             "results": [
                 {"repository": item["repository"]["name"], "path": item["path"]}
@@ -102,7 +103,7 @@ class RepositorySource:
                 .lower()
                 .startswith(f"{ORGANIZATION}/")
                 and (allow_private or not item["repository"].get("private", True))
-            ]
+            ][:10]
         }
 
     def read(self, args: ReadRepositoryFile) -> dict:
