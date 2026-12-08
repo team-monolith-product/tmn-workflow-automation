@@ -7,9 +7,7 @@ from typing import Any
 from github import Auth, Github, GithubIntegration, UnknownObjectException
 
 from service.db import connect
-from service.pr_security_git import review_repository
-from service.pr_security_review import ReviewUnavailable
-from service.pr_security_source import RepositorySource
+from service.pr_security_review import ReviewUnavailable, review_repository
 from service.review_budget import BudgetExhausted
 
 REVIEW_COMMAND = "/security-review"
@@ -298,25 +296,24 @@ def complete(job, *, active: bool):
     )
 
 
-def read_installation_source(installation: int) -> str:
-    from app.github_deploy import app_auth
+def review_token(installation: int, repository: str, visibility: str) -> str:
+    from app.github_deploy import app_auth, installation_token
 
+    permissions = {"contents": "read", "pull_requests": "read"}
     with GithubIntegration(auth=app_auth(), timeout=12) as github:
-        return github.get_access_token(installation, {"contents": "read"}).token
+        if visibility == "private":
+            return github.get_access_token(installation, permissions).token
+        return installation_token(github, installation, repository, permissions)
 
 
-def judge(job, token):
-    source = RepositorySource(
-        job["repository"], lambda: read_installation_source(job["installation"])
-    )
+def judge(job, repo):
     try:
+        token = review_token(job["installation"], job["repository"], repo.visibility)
         result = review_repository(
-            job["repository"], job["base_sha"], job["head_sha"], token, source=source
+            job["repository"], job["pr"], job["base_sha"], job["head_sha"], token
         )
         return {"verdict": result.verdict, "summary": result.summary}
-    except ReviewUnavailable as error:
-        return {"verdict": "unavailable", "summary": error.summary}
-    except BudgetExhausted as error:
+    except (ReviewUnavailable, BudgetExhausted) as error:
         return {"verdict": "unavailable", "summary": str(error)}
     except Exception:
         if job["attempts"] < 1:
@@ -422,7 +419,7 @@ def process(job) -> None:
                 return
             passed = title == AI_PASS
         else:
-            result = judge(job, token)
+            result = judge(job, repo)
             passed = result["verdict"] == "pass"
             summary = result["summary"]
 

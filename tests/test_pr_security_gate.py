@@ -2,7 +2,7 @@ import os
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import ANY, Mock
+from unittest.mock import Mock
 from uuid import uuid4
 
 import psycopg
@@ -47,12 +47,16 @@ def database(monkeypatch):
 def test_budget_is_shared_atomic_and_settlement_is_idempotent(database, monkeypatch):
     import service.review_budget as module
 
-    monkeypatch.setattr(module, "MONTHLY_NANODOLLARS", 2_500_000)
+    ceiling = (
+        module.SANDBOX_SESSION_CENTS * module.NANODOLLARS_PER_CENT
+        + module.SANDBOX_NANODOLLARS
+    )
+    monkeypatch.setattr(module, "MONTHLY_NANODOLLARS", 2 * ceiling)
     budget = ReviewBudget()
 
     def reservation(_):
         try:
-            return budget.reserve(1000, 0)
+            return budget.reserve_session()
         except BudgetExhausted:
             return None
 
@@ -65,13 +69,13 @@ def test_budget_is_shared_atomic_and_settlement_is_idempotent(database, monkeypa
         "input_tokens_details": {"cached_tokens": 0, "cache_write_tokens": 1000},
     }
     for _ in range(2):
-        budget.settle(calls[0], usage, True)
+        budget.settle_session(calls[0], usage)
     with connect() as db:
         assert (
             db.execute("SELECT nanodollars FROM pr_security_spend").fetchone()[
                 "nanodollars"
             ]
-            == 1_875_000
+            == ceiling + module.SANDBOX_NANODOLLARS + 625_000
         )
 
 
@@ -98,7 +102,7 @@ def test_sandbox_session_uses_the_shared_review_budget(database, monkeypatch):
     budget = ReviewBudget()
     session = budget.reserve_session()
     with pytest.raises(BudgetExhausted):
-        budget.reserve(1, 0)
+        budget.reserve_session()
     budget.settle_session(
         session,
         {
@@ -172,7 +176,7 @@ def test_peer_review_without_request_cannot_start_a_judgment(database):
 @pytest.fixture
 def gate(database, monkeypatch):
     from app import github_deploy
-    from service.pr_security_review import CommitSecurityReview, SecurityFinding
+    from service.pr_security_review import CommitSecurityReview
 
     connection = Mock()
     client = Mock()
@@ -180,10 +184,10 @@ def gate(database, monkeypatch):
     client.__exit__ = Mock(return_value=False)
     monkeypatch.setattr(pr_security, "Github", lambda **kw: client)
     monkeypatch.setattr(pr_security, "authenticated", lambda *args: "opaque")
+    monkeypatch.setattr(pr_security, "review_token", lambda *args: "read-only-token")
     hold = CommitSecurityReview(
         head_sha=HEAD,
         verdict="hold",
-        findings=[SecurityFinding(file="p", line=1, impact="a new recipient")],
         summary="The change sends the record to an additional recipient.",
     )
     model = Mock(return_value=hold)
@@ -283,7 +287,7 @@ def test_each_command_even_on_identical_head_gets_fresh_review(gate):
         )
         assert pr_security.work_once()
     assert gate.model.call_count == 4
-    assert [c.args[1] for c in gate.model.call_args_list] == [
+    assert [c.args[2] for c in gate.model.call_args_list] == [
         BASE,
         BASE,
         target,
@@ -336,7 +340,6 @@ def test_fresh_pr_review_publishes_pass_after_a_held_check(gate):
     gate.model.return_value = CommitSecurityReview(
         head_sha=HEAD,
         verdict="pass",
-        findings=[],
         summary="Access remains limited.",
     )
     pr_security.queue_request(9, {**inputs, "comment_id": "46"})
@@ -358,7 +361,6 @@ def test_fresh_pass_does_not_bypass_held_change_via_deploy(gate):
     gate.model.return_value = CommitSecurityReview(
         head_sha=HEAD,
         verdict="pass",
-        findings=[],
         summary="Access remains limited.",
     )
     pr_security.enqueue(REPO, 5, BASE, HEAD, 9, 46, "deploy")
@@ -388,7 +390,7 @@ def test_request_pins_current_head_and_uses_its_own_destination(gate, command):
     pr_security.queue_request(9, inputs)
     assert pr_security.work_once()
     gate.model.assert_called_once_with(
-        REPO, target if command == "deploy" else BASE, HEAD, "opaque", source=ANY
+        REPO, 5, target if command == "deploy" else BASE, HEAD, "read-only-token"
     )
     if command == "review":
         gate.repo.get_branch.assert_not_called()
@@ -481,7 +483,7 @@ def test_old_button_never_requests_review_for_new_commit(gate):
     )
     assert pr_security.work_once()
     gate.model.assert_called_once_with(
-        REPO, BASE, gate.pr.head.sha, "opaque", source=ANY
+        REPO, 5, BASE, gate.pr.head.sha, "read-only-token"
     )
 
 
@@ -523,28 +525,43 @@ def test_outside_comment_cannot_spend_budget_or_deploy(gate, command):
 
 @pytest.mark.parametrize("verdict", ["pass", "hold", "unavailable"])
 def test_check_publishes_terra_summary(gate, verdict):
-    from service.pr_security_review import CommitSecurityReview, SecurityFinding
+    from service.pr_security_review import CommitSecurityReview
 
     summary = "The server-side authorization relevant to this change is described here."
-    internal_evidence = "private supporting text"
-    if verdict == "unavailable":
-        gate.model.side_effect = pr_security.ReviewUnavailable(
-            internal_evidence, summary=summary
-        )
-    else:
-        gate.model.return_value = CommitSecurityReview(
-            head_sha=HEAD,
-            verdict=verdict,
-            findings=(
-                [SecurityFinding(file="p", line=1, impact=internal_evidence)]
-                if verdict == "hold"
-                else []
-            ),
-            summary=summary,
-        )
+    gate.model.return_value = CommitSecurityReview(
+        head_sha=HEAD, verdict=verdict, summary=summary
+    )
 
     pr_security.enqueue(REPO, 5, BASE, HEAD, 9, 45, "review")
     assert pr_security.work_once()
     check = gate.checks[1]
     assert check.output.summary == summary
     assert check.conclusion == ("success" if verdict == "pass" else "action_required")
+
+
+@pytest.mark.parametrize("visibility", ["public", "private"])
+def test_review_token_is_read_only_and_respects_repository_visibility(
+    monkeypatch, visibility
+):
+    from app import github_deploy
+
+    github = Mock()
+    github.get_access_token.return_value.token = "review-token"
+    integration = Mock()
+    integration.__enter__ = Mock(return_value=github)
+    integration.__exit__ = Mock(return_value=False)
+    scoped = Mock(return_value="review-token")
+    monkeypatch.setattr(
+        pr_security, "GithubIntegration", Mock(return_value=integration)
+    )
+    monkeypatch.setattr(github_deploy, "app_auth", Mock())
+    monkeypatch.setattr(github_deploy, "installation_token", scoped)
+
+    assert pr_security.review_token(9, REPO, visibility) == "review-token"
+    permissions = {"contents": "read", "pull_requests": "read"}
+    if visibility == "private":
+        github.get_access_token.assert_called_once_with(9, permissions)
+        scoped.assert_not_called()
+    else:
+        scoped.assert_called_once_with(github, 9, REPO, permissions)
+        github.get_access_token.assert_not_called()

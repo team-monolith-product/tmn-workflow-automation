@@ -11,9 +11,6 @@ class BudgetExhausted(RuntimeError):
 
 
 class ReviewBudget:
-    def reserve(self, inputs: int, outputs: int) -> int:
-        return self._reserve(inputs * 1250 + outputs * 5000)
-
     def reserve_session(self) -> int:
         return self._reserve(
             SANDBOX_SESSION_CENTS * NANODOLLARS_PER_CENT + SANDBOX_NANODOLLARS
@@ -23,7 +20,24 @@ class ReviewBudget:
         if usage is None:
             self._settle(call, SANDBOX_NANODOLLARS, 0, 0, 0, 0, True)
             return
-        self.settle(call, usage, flex=True, sandbox_cost=SANDBOX_NANODOLLARS)
+
+        details = usage["input_tokens_details"]
+        cached = details["cached_tokens"]
+        written = details.get("cache_write_tokens", usage["input_tokens"] - cached)
+        ordinary = usage["input_tokens"] - cached - written
+        outputs = usage["output_tokens"]
+        if min(cached, written, ordinary, outputs) < 0:
+            raise ValueError("Invalid Terra usage")
+        billed = ordinary * 1000 + written * 1250 + cached * 50 + outputs * 5000
+        self._settle(
+            call,
+            (billed + 1) // 2 + SANDBOX_NANODOLLARS,
+            usage["input_tokens"],
+            cached,
+            written,
+            outputs,
+            True,
+        )
 
     def release_session(self, call: int) -> None:
         self._settle(call, 0, 0, 0, 0, 0, True)
@@ -48,29 +62,6 @@ class ReviewBudget:
                 "INSERT INTO pr_security_call(period,reserved) VALUES (%s,%s) RETURNING id",
                 (period, ceiling),
             ).fetchone()["id"]
-
-    def settle(
-        self, call: int, usage: dict, flex: bool, *, sandbox_cost: int = 0
-    ) -> None:
-        details = usage["input_tokens_details"]
-        cached = details["cached_tokens"]
-        written = details.get("cache_write_tokens", usage["input_tokens"] - cached)
-        ordinary = usage["input_tokens"] - cached - written
-        outputs = usage["output_tokens"]
-        if min(cached, written, ordinary, outputs) < 0:
-            raise ValueError("Invalid Terra usage")
-        billed = ordinary * 1000 + written * 1250 + cached * 50 + outputs * 5000
-        if flex:
-            billed = (billed + 1) // 2
-        self._settle(
-            call,
-            billed + sandbox_cost,
-            usage["input_tokens"],
-            cached,
-            written,
-            outputs,
-            flex,
-        )
 
     def _settle(
         self,
