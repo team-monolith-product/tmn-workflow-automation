@@ -1,159 +1,163 @@
+import base64
 import json
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import pytest
 
 from service import pr_security_review as security
 
-HEAD = "a" * 40
+REPOSITORY = "team-monolith-product/example"
+BASE = "a" * 40
+HEAD = "b" * 40
+VAULT = f"{security.OPENAI_API}/vaults/vault_review"
+SESSION = f"{security.AGENTS_API}/sess_review"
+TOKEN = "read-only-test-token"
 
 
-def body(verdict="pass", findings=None):
-    return {
-        "status": "completed",
-        "service_tier": "flex",
-        "usage": {
-            "input_tokens": 100,
-            "output_tokens": 30,
-            "input_tokens_details": {"cached_tokens": 0, "cache_write_tokens": 0},
-        },
-        "output": [
-            {
-                "type": "message",
-                "content": [
-                    {
-                        "type": "output_text",
-                        "text": json.dumps(
-                            {
-                                "verdict": verdict,
-                                "findings": findings or [],
-                                "summary": "Terra review conclusion.",
-                            }
-                        ),
-                    }
-                ],
-            }
-        ],
-    }
-
-
-def responses(monkeypatch, result):
-    counter, completed = Mock(), Mock()
-    counter.json.return_value = {"input_tokens": 100}
-    completed.json.return_value = result
-    post = Mock(side_effect=[counter, completed] * 5)
-    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
-    monkeypatch.setattr(security.requests, "post", post)
-    return post
-
-
-def test_count_reserve_and_settle(monkeypatch):
-    budget = Mock()
-    post = responses(monkeypatch, body())
-    result = security.review(HEAD, "proposed change", "existing policy", budget)
-    assert result.head_sha == HEAD and result.verdict == "pass"
-    assert result.summary == "Terra review conclusion."
-    count, call = post.call_args_list[:2]
-    assert len(post.call_args_list) == 8
-    assert [
-        inv.kwargs["json"]["reasoning"]["effort"] for inv in post.call_args_list[1::2]
-    ] == ["medium", "high", "medium", "medium"]
-    assert count.args[0].endswith("/input_tokens")
-    payload = call.kwargs["json"]
-    assert payload["model"] == "gpt-6.1-terra" and payload["store"] is False
-    assert payload["service_tier"] == "flex" and "existing policy" in payload["input"]
-    assert budget.reserve.call_count == 4
-    assert budget.settle.call_count == 4
-    budget.settle.assert_called_with(budget.reserve.return_value, body()["usage"], True)
+def response(status=200, **body):
+    result = Mock(status_code=status)
+    result.json.return_value = body
+    return result
 
 
 @pytest.mark.parametrize(
-    "result",
+    "verdict,executed,reported_head",
     [
-        body("hold"),
-        body("pass", [{"file": "x", "line": 1, "impact": "risk"}]),
-        {"status": "incomplete", "output": [], "usage": body()["usage"]},
+        ("pass", True, HEAD),
+        ("hold", True, HEAD),
+        ("unavailable", True, HEAD),
+        ("pass", False, HEAD),
+        ("pass", True, BASE),
     ],
 )
-def test_incomplete_or_inconsistent_cannot_pass(monkeypatch, result):
-    responses(monkeypatch, result)
-    with pytest.raises((ValueError, security.ReviewUnavailable)):
-        security.review(HEAD, "diff", "", Mock())
-
-
-@pytest.mark.parametrize("sha,diff", [("bad", "change"), (HEAD, "")])
-def test_invalid_input_is_never_billed(sha, diff):
+def test_review_uses_shell_and_scoped_credentials(
+    monkeypatch, verdict, executed, reported_head
+):
     budget = Mock()
-    with pytest.raises(ValueError):
-        security.review(sha, diff, "", budget)
-    budget.reserve.assert_not_called()
-
-
-def test_new_request_reads_unchanged_parts_again(monkeypatch):
-    monkeypatch.setattr(security, "DIRECT_BYTES", 1)
-    budget = Mock()
-    calls = []
-
-    def model(instructions, material, schema, budget, limit, **options):
-        calls.append((schema, material))
-        if schema is security.Evidence:
-            return security.Evidence(facts=material)
-        return security.SecurityVerdict(
-            verdict="pass", findings=[], summary="Change is safe."
-        )
-
-    monkeypatch.setattr(security, "model_call", model)
-    first = "diff --git a/one b/one\n+first\n"
-    second = "diff --git a/two b/two\n+second\n"
-    security.review(HEAD, first + second, "", budget)
-    security.review("b" * 40, first + second.replace("second", "changed"), "", budget)
-    assert [s for s, _ in calls].count(security.Evidence) == 4
-    assert [s for s, _ in calls].count(security.SecurityVerdict) == 8
-    assert "first" in calls[-1][1] and "changed" in calls[-1][1]
-
-
-def test_no_silent_partial_review(monkeypatch):
-    monkeypatch.setattr(security, "DIRECT_BYTES", 1)
-    monkeypatch.setattr(security, "MAX_NEW_BYTES", 30)
-    budget = Mock()
-    with pytest.raises(security.ReviewUnavailable):
-        security.review(HEAD, "test\n" + "a" * 100, "", budget)
-    budget.reserve.assert_not_called()
-
-
-def test_one_large_source_line_is_reviewed_without_losing_bytes():
-    line = "+" + "가1234567" * 18000 + "final marker\n"
-    chunks = list(security.parts("diff --git a/a b/a\n" + line))
-    assert len(chunks) > 1
-    assert "".join(chunk.split("\n", 2)[2] for chunk in chunks) == line
-    assert max(len(chunk.encode()) for chunk in chunks) <= security.PART_BYTES
-
-
-@pytest.mark.parametrize(
-    "sequence,outcome",
-    [
-        (["pass", "hold", "hold"], "hold"),
-        (["hold", "pass", "pass", "pass", "pass"], "pass"),
-        (["pass", "pass", "pass", "hold", "hold"], "hold"),
-    ],
-)
-def test_repeated_decisions_require_corroboration(monkeypatch, sequence, outcome):
-    finding = security.SecurityFinding(
-        file="rules", line=2, impact="recipient gained access"
-    )
-    model = Mock(
+    summary = "The PR changes the authorization check."
+    post = Mock(
         side_effect=[
-            security.SecurityVerdict(
-                verdict=v,
-                findings=[finding] if v == "hold" else [],
-                summary=f"Conclusion for {v}.",
-            )
-            for v in sequence
+            response(201, id="vault_review"),
+            response(201),
+            response(201),
+            response(201, id="sess_review"),
         ]
     )
-    monkeypatch.setattr(security, "model_call", model)
-    result = security.review(HEAD, "complete change", "", Mock())
-    assert result.verdict == outcome
-    assert result.summary == f"Conclusion for {outcome}."
-    assert model.call_count == len(sequence)
-    assert all(call.args[1] == "complete change" for call in model.call_args_list)
+    delete = Mock(return_value=response())
+    get = Mock(
+        side_effect=[
+            response(data=[{"id": "turn", "status": "completed", "usage": {}}]),
+            response(
+                has_more=False,
+                data=[
+                    {
+                        "turn_id": "turn",
+                        "status": "completed",
+                        "type": "command_execution",
+                        "exit_code": 0 if executed else 1,
+                    },
+                    {
+                        "turn_id": "turn",
+                        "status": "completed",
+                        "type": "message",
+                        "role": "assistant",
+                        "phase": "final_answer",
+                        "content": [
+                            {
+                                "type": "output_text",
+                                "text": json.dumps(
+                                    {
+                                        "head_sha": reported_head,
+                                        "verdict": verdict,
+                                        "summary": summary,
+                                    }
+                                ),
+                            }
+                        ],
+                    },
+                ],
+            ),
+        ]
+    )
+    monkeypatch.setenv("OPENAI_API_KEY", "openai-test-key")
+    monkeypatch.setattr(security, "ReviewBudget", lambda: budget)
+    monkeypatch.setattr(security.requests, "post", post)
+    monkeypatch.setattr(security.requests, "get", get)
+    monkeypatch.setattr(security.requests, "delete", delete)
+
+    if executed and reported_head == HEAD:
+        result = security.review_repository(REPOSITORY, 45, BASE, HEAD, TOKEN)
+        assert result.verdict == verdict
+        assert result.summary == summary
+    else:
+        with pytest.raises(security.ReviewUnavailable):
+            security.review_repository(REPOSITORY, 45, BASE, HEAD, TOKEN)
+
+    vault, gh, git, session = post.call_args_list
+    assert vault.args == (f"{security.OPENAI_API}/vaults",)
+    assert gh.args == git.args == (f"{VAULT}/credentials",)
+    assert gh.kwargs["json"]["auth"] == {
+        "type": "environment_variable",
+        "secret_name": "GH_TOKEN",
+        "secret_value": TOKEN,
+        "networking": {"type": "limited", "allowed_hosts": ["api.github.com"]},
+    }
+    assert git.kwargs["json"]["auth"] == {
+        "type": "environment_variable",
+        "secret_name": "GITHUB_GIT_AUTHORIZATION",
+        "secret_value": "Basic "
+        + base64.b64encode(f"x-access-token:{TOKEN}".encode()).decode(),
+        "networking": {"type": "limited", "allowed_hosts": ["github.com"]},
+    }
+
+    assert session.args == (security.AGENTS_API,)
+    payload = session.kwargs["json"]
+    assert TOKEN not in json.dumps(payload)
+    assert payload["vault_ids"] == ["vault_review"]
+    assert payload["agent"]["tools"] == []
+    assert payload["environment"] == {
+        "type": "openai_hosted",
+        "container_size": "small",
+        "network": {"access": "enabled"},
+        "packages": {"system": ["gh"]},
+        "setup_commands": [{"command": security.GIT_SETUP}],
+    }
+    assert json.loads(payload["input"]) == {
+        "pull_request": f"https://github.com/{REPOSITORY}/pull/45",
+        "base_sha": BASE,
+        "head_sha": HEAD,
+    }
+    assert delete.call_args_list == [
+        call(SESSION, headers=session.kwargs["headers"], timeout=30),
+        call(VAULT, headers=session.kwargs["headers"], timeout=30),
+    ]
+    budget.settle_session.assert_called_once_with(
+        budget.reserve_session.return_value, {}
+    )
+
+
+def test_session_creation_rejection_releases_budget_and_removes_vault(monkeypatch):
+    budget = Mock()
+    denied = response(400)
+    denied.raise_for_status.side_effect = security.requests.HTTPError("denied")
+    post = Mock(
+        side_effect=[
+            response(201, id="vault_review"),
+            response(201),
+            response(201),
+            denied,
+        ]
+    )
+    delete = Mock(return_value=response())
+    monkeypatch.setenv("OPENAI_API_KEY", "openai-test-key")
+    monkeypatch.setattr(security, "ReviewBudget", lambda: budget)
+    monkeypatch.setattr(security.requests, "post", post)
+    monkeypatch.setattr(security.requests, "delete", delete)
+
+    with pytest.raises(security.requests.HTTPError):
+        security.review_repository(REPOSITORY, 45, BASE, HEAD, TOKEN)
+
+    budget.release_session.assert_called_once_with(budget.reserve_session.return_value)
+    delete.assert_called_once_with(
+        VAULT, headers=post.call_args.kwargs["headers"], timeout=30
+    )

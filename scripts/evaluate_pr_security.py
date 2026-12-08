@@ -3,7 +3,6 @@ import concurrent.futures
 import hashlib
 import json
 import os
-import subprocess
 import sys
 from pathlib import Path
 
@@ -15,21 +14,15 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from service.db import connect
-from service.pr_security_git import review_repository
-from service.pr_security_review import review
-from service.review_budget import ReviewBudget
+from service.pr_security_review import review_repository
 
 
 def evaluate(case: dict, token: str, bases: dict[str, str], repeats: int) -> list[dict]:
     try:
-        if "repo" in case:
-            repository = "team-monolith-product/" + case["repo"]
-            head = case["sha"]
-            key = f"{case['repo']}#{case['number']}@{head}"
-            base = case.get("base_sha") or bases[key]
-        else:
-            diff = case["content"]
-            head = hashlib.sha1(diff.encode()).hexdigest()
+        repository = "team-monolith-product/" + case["repo"]
+        head = case["sha"]
+        key = f"{case['repo']}#{case['number']}@{head}"
+        base = case.get("base_sha") or bases[key]
     except Exception as error:
         return [
             {
@@ -44,13 +37,9 @@ def evaluate(case: dict, token: str, bases: dict[str, str], repeats: int) -> lis
     for n in range(1, repeats + 1):
         row = {"id": case["id"], "trial": n, "expected": case["want"]}
         try:
-            context = case.get("context", "")
-            if "repo" in case:
-                row["actual"] = review_repository(
-                    repository, base, head, token, context=context
-                ).verdict
-            else:
-                row["actual"] = review(head, diff, context, ReviewBudget()).verdict
+            result = review_repository(repository, case["number"], base, head, token)
+            row["actual"] = result.verdict
+            row["summary"] = result.summary
         except Exception as error:
             row["error"] = str(error)
         rows.append(row)
@@ -67,11 +56,14 @@ def main() -> int:
     if args.repeats < 1:
         parser.error("--repeats must be positive")
     data = args.dataset.read_bytes()
-    cases = json.loads(data)
+    dataset = json.loads(data)
+    cases = [case for case in dataset if "repo" in case]
+    if not cases:
+        parser.error("The dataset must contain at least one GitHub pull request.")
     bases = json.loads(args.bases.read_bytes())
-    token = subprocess.check_output(
-        ["gh", "auth", "token", "-h", "github.com"], text=True
-    ).strip()
+    token = os.environ.get("GH_TOKEN")
+    if not token:
+        parser.error("Supply a read-only GitHub token in GH_TOKEN.")
     dsn = os.environ["PR_SECURITY_TEST_DSN"]
     schema = "security_eval_" + uuid4().hex
     with connect(dsn) as db:
@@ -107,6 +99,7 @@ def main() -> int:
                     "sha256": hashlib.sha256(data).hexdigest(),
                     "correct": n,
                     "total": len(rows),
+                    "skipped_without_pr": len(dataset) - len(cases),
                     "calls": usage["calls"],
                     "tokens": {
                         k: usage[k] for k in ("input", "output", "cached", "written")
