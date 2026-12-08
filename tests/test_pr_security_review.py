@@ -27,6 +27,7 @@ def body(verdict="pass", findings=None):
                             {
                                 "verdict": verdict,
                                 "findings": findings or [],
+                                "summary": "Terra review conclusion.",
                             }
                         ),
                     }
@@ -51,6 +52,7 @@ def test_count_reserve_and_settle(monkeypatch):
     post = responses(monkeypatch, body())
     result = security.review(HEAD, "proposed change", "existing policy", budget)
     assert result.head_sha == HEAD and result.verdict == "pass"
+    assert result.summary == "Terra review conclusion."
     count, call = post.call_args_list[:2]
     assert len(post.call_args_list) == 8
     assert [
@@ -96,7 +98,9 @@ def test_new_request_reads_unchanged_parts_again(monkeypatch):
         calls.append((schema, material))
         if schema is security.Evidence:
             return security.Evidence(facts=material)
-        return security.SecurityVerdict(verdict="pass", findings=[])
+        return security.SecurityVerdict(
+            verdict="pass", findings=[], summary="Change is safe."
+        )
 
     monkeypatch.setattr(security, "model_call", model)
     first = "diff --git a/one b/one\n+first\n"
@@ -140,12 +144,16 @@ def test_repeated_decisions_require_corroboration(monkeypatch, sequence, outcome
     model = Mock(
         side_effect=[
             security.SecurityVerdict(
-                verdict=v, findings=[finding] if v == "hold" else []
+                verdict=v,
+                findings=[finding] if v == "hold" else [],
+                summary=f"Conclusion for {v}.",
             )
             for v in sequence
         ]
     )
     monkeypatch.setattr(security, "model_call", model)
-    assert security.review(HEAD, "complete change", "", Mock()).verdict == outcome
+    result = security.review(HEAD, "complete change", "", Mock())
+    assert result.verdict == outcome
+    assert result.summary == f"Conclusion for {outcome}."
     assert model.call_count == len(sequence)
     assert all(call.args[1] == "complete change" for call in model.call_args_list)

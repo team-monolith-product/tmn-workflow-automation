@@ -89,7 +89,11 @@ def test_repository_inspection_requires_completed_sandbox_evidence(
     usage = {"input_tokens": 1800, "output_tokens": 900}
     gap = security.InspectionGap(path="art.bin", reason="Unknown encoding")
     inspection = security.RepositoryInspection(
-        evidence="Added artwork", unresolved=[gap] if unresolved else []
+        evidence="Added artwork",
+        unresolved=[gap] if unresolved else [],
+        summary=(
+            "The format could not be identified." if unresolved else "Reviewed artwork."
+        ),
     )
     turn = {
         "id": "turn_review",
@@ -162,8 +166,10 @@ def test_repository_inspection_requires_completed_sandbox_evidence(
             "failed": "session_budget_exceeded",
             "completed": "art.bin — Unknown encoding" if unresolved else "실행 증거",
         }[status]
-        with pytest.raises(security.ReviewUnavailable, match=error):
+        with pytest.raises(security.ReviewUnavailable, match=error) as failure:
             security.inspect_repository(archive, base, merge_base, head, budget, source)
+        if status == "completed" and executed and unresolved:
+            assert failure.value.summary == inspection.summary
 
     assert uploaded == [b"Git snap", b"shot"]
     created, *attachments, submitted = post.call_args_list
