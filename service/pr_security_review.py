@@ -25,10 +25,9 @@ ARCHIVE_UPLOAD_BLOCK_BYTES = 1024 * 1024
 ARCHIVE_UPLOAD_BLOCKS_PER_FILE = 50
 LOG = logging.getLogger(__name__)
 GITHUB_SUMMARY = (
-    "Write the summary in Korean for the reviewers of this PR. Explain the "
-    "specific security conclusion or which missing evidence prevents a verdict. "
-    "State only what this audience can see or needs to verify in this PR; do "
-    "not disclose secrets, code, paths, or identifiers from private supporting sources."
+    "For the summary field, write 1–3 plain Korean sentences for PR reviewers. "
+    "Explain the security conclusion or the specific evidence needed to reach one. "
+    "Omit secrets, private supporting source details, links, and tool activity."
 )
 INSTRUCTIONS = (
     "You are the security-only reviewer for a pull request gate. Decide if the new PR changes "
