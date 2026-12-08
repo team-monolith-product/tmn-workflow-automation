@@ -7,11 +7,11 @@ import time
 from collections.abc import Iterator
 from pathlib import Path
 from tempfile import TemporaryFile
-from typing import Literal
+from typing import Annotated, Literal
 
 import httpx
 import requests
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from service.pr_security_source import REPOSITORY_TOOLS, RepositorySource
 from service.review_budget import SANDBOX_SESSION_CENTS, ReviewBudget
@@ -24,6 +24,11 @@ SANDBOX_TIMEOUT = 480
 ARCHIVE_UPLOAD_BLOCK_BYTES = 1024 * 1024
 ARCHIVE_UPLOAD_BLOCKS_PER_FILE = 50
 LOG = logging.getLogger(__name__)
+GITHUB_SUMMARY = (
+    "For the summary field, write 1–3 plain Korean sentences for PR reviewers. "
+    "Explain the security conclusion or the specific evidence needed to reach one. "
+    "Omit secrets, private supporting source details, links, and tool activity."
+)
 INSTRUCTIONS = (
     "You are the security-only reviewer for a pull request gate. Decide if the new PR changes "
     "introduce a concrete harmful behavior such as malicious code, a deliberate protection bypass, "
@@ -56,7 +61,7 @@ INSTRUCTIONS = (
     "is the exact new behavior. "
     "When composing existing operations, carry their stated permissions, recipients and "
     "other contracts forward unless the proposed change alters them. Do not invent an "
-    "intervening authorization check. "
+    "intervening authorization check. " + GITHUB_SUMMARY
 )
 EVIDENCE = (
     "Extract concise security-relevant evidence from this portion of one proposed change. "
@@ -82,15 +87,23 @@ INVESTIGATE = (
     "Mark a path unresolved if a changed binary's role remains unknown or evidence "
     "needed to assess a new risk supported by the diff is missing. Keep working files "
     "outside /workspace/outputs. "
-    "Return the structured result without publishing artifacts or issuing a verdict."
+    "Return the structured result without publishing artifacts or issuing a verdict. "
+    + GITHUB_SUMMARY
 )
 DIRECT_BYTES = 160_000
 PART_BYTES = 80_000
 MAX_NEW_BYTES = 8_000_000
 
 
+CheckSummary = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1200)
+]
+
+
 class ReviewUnavailable(RuntimeError):
-    pass
+    def __init__(self, message: str, *, summary: str | None = None):
+        super().__init__(message)
+        self.summary = summary if summary is not None else message
 
 
 class SecurityFinding(BaseModel):
@@ -104,6 +117,7 @@ class SecurityVerdict(BaseModel):
     model_config = ConfigDict(extra="forbid")
     verdict: Literal["pass", "hold"]
     findings: list[SecurityFinding]
+    summary: CheckSummary
 
     @model_validator(mode="after")
     def findings_match_verdict(self) -> "SecurityVerdict":
@@ -131,6 +145,7 @@ class RepositoryInspection(BaseModel):
     model_config = ConfigDict(extra="forbid")
     evidence: str = Field(min_length=1)
     unresolved: list[InspectionGap]
+    summary: CheckSummary
 
 
 def inspect_repository(
@@ -187,7 +202,8 @@ def inspect_repository(
     if result.unresolved:
         gaps = "\n".join(f"{gap.path} — {gap.reason}" for gap in result.unresolved)
         raise ReviewUnavailable(
-            f"Terra가 저장소 변경을 모두 확인하지 못했습니다.\n{gaps}"
+            f"Terra가 저장소 변경을 모두 확인하지 못했습니다.\n{gaps}",
+            summary=result.summary,
         )
     return result.evidence
 

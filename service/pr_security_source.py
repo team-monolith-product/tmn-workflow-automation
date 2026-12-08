@@ -59,7 +59,6 @@ class RepositorySource:
     def __init__(self, repository: str, issue_token: Callable[[], str]):
         self.repository = repository
         self.issue_token = issue_token
-        self.used_private_support = False
         self.visibilities: dict[str, str] = {}
 
     @cached_property
@@ -107,11 +106,6 @@ class RepositorySource:
             if item["repository"]["full_name"].lower().startswith(f"{ORGANIZATION}/")
             and (allow_private or not item["repository"].get("private", True))
         ][:10]
-        self.used_private_support |= any(
-            item["repository"].get("private", True)
-            and item["repository"]["full_name"].lower() != self.repository.lower()
-            for item in matches
-        )
         return {
             "results": [
                 {"repository": item["repository"]["name"], "path": item["path"]}
@@ -128,7 +122,6 @@ class RepositorySource:
             raise ValueError("A relative repository file path is required.")
         full_name = f"{ORGANIZATION}/{args.repository}"
         repository = f"/repos/{full_name}"
-        supporting = full_name.lower() != self.repository.lower()
         review_visibility = self.visibility(self.repository)
         visibility = self.visibility(full_name)
         if review_visibility != "private" and visibility != "public":
@@ -147,7 +140,6 @@ class RepositorySource:
         source = base64.b64decode(blob["content"]).decode()
         if "\0" in source:
             raise ValueError("The source must be a text file.")
-        self.used_private_support |= supporting and visibility != "public"
         return {
             "repository": args.repository,
             "path": args.path,

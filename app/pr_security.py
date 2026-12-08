@@ -313,26 +313,18 @@ def judge(job, token):
         result = review_repository(
             job["repository"], job["base_sha"], job["head_sha"], token, source=source
         )
-        if result.verdict == "hold" and source.used_private_support:
-            return {
-                "verdict": "hold",
-                "reason": "비공개 저장소를 참조한 보안 검사에서 동료 확인이 필요합니다.",
-            }
-        return result.model_dump()
-    except (ReviewUnavailable, BudgetExhausted) as error:
-        reason = (
-            "비공개 저장소를 참조했으나 보안 판정을 완료하지 못했습니다."
-            if source.used_private_support
-            else str(error)
-        )
-        return {"verdict": "unavailable", "reason": reason}
+        return {"verdict": result.verdict, "summary": result.summary}
+    except ReviewUnavailable as error:
+        return {"verdict": "unavailable", "summary": error.summary}
+    except BudgetExhausted as error:
+        return {"verdict": "unavailable", "summary": str(error)}
     except Exception:
         if job["attempts"] < 1:
             raise
         LOG.exception("Terra review failed for %s#%s", job["repository"], job["pr"])
         return {
             "verdict": "unavailable",
-            "reason": "재시도 후에도 AI 판정을 완료하지 못했습니다.",
+            "summary": "재시도 후에도 AI 판정을 완료하지 못했습니다.",
         }
 
 
@@ -432,14 +424,7 @@ def process(job) -> None:
         else:
             result = judge(job, token)
             passed = result["verdict"] == "pass"
-            summary = (
-                result.get("reason")
-                or "\n".join(
-                    f"{f['file']}:{f['line']} — {f['impact']}"
-                    for f in result.get("findings", [])
-                )
-                or "Terra가 변경을 검토했습니다."
-            )
+            summary = result["summary"]
 
             if deploy and passed:
                 prior = outstanding_hold(repo, job, check.id)

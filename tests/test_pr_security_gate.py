@@ -184,6 +184,7 @@ def gate(database, monkeypatch):
         head_sha=HEAD,
         verdict="hold",
         findings=[SecurityFinding(file="p", line=1, impact="a new recipient")],
+        summary="The change sends the record to an additional recipient.",
     )
     model = Mock(return_value=hold)
     monkeypatch.setattr(pr_security, "review_repository", model)
@@ -333,7 +334,10 @@ def test_fresh_pr_review_publishes_pass_after_a_held_check(gate):
     assert gate.checks[1].conclusion == "action_required"
 
     gate.model.return_value = CommitSecurityReview(
-        head_sha=HEAD, verdict="pass", findings=[]
+        head_sha=HEAD,
+        verdict="pass",
+        findings=[],
+        summary="Access remains limited.",
     )
     pr_security.queue_request(9, {**inputs, "comment_id": "46"})
     assert pr_security.work_once()
@@ -352,7 +356,10 @@ def test_fresh_pass_does_not_bypass_held_change_via_deploy(gate):
     pr_security.enqueue(REPO, 5, BASE, HEAD, 9, 45, "review")
     assert pr_security.work_once()
     gate.model.return_value = CommitSecurityReview(
-        head_sha=HEAD, verdict="pass", findings=[]
+        head_sha=HEAD,
+        verdict="pass",
+        findings=[],
+        summary="Access remains limited.",
     )
     pr_security.enqueue(REPO, 5, BASE, HEAD, 9, 46, "deploy")
     assert pr_security.work_once()
@@ -514,27 +521,30 @@ def test_outside_comment_cannot_spend_budget_or_deploy(gate, command):
     gate.model.assert_not_called()
 
 
-@pytest.mark.parametrize("unavailable", [False, True])
-def test_judge_does_not_publish_private_supporting_source(monkeypatch, unavailable):
+@pytest.mark.parametrize("verdict", ["pass", "hold", "unavailable"])
+def test_check_publishes_terra_summary(gate, verdict):
     from service.pr_security_review import CommitSecurityReview, SecurityFinding
 
-    def review(*args, source):
-        source.used_private_support = True
-        if unavailable:
-            raise pr_security.ReviewUnavailable("private supporting text")
-        return CommitSecurityReview(
+    summary = "The server-side authorization relevant to this change is described here."
+    internal_evidence = "private supporting text"
+    if verdict == "unavailable":
+        gate.model.side_effect = pr_security.ReviewUnavailable(
+            internal_evidence, summary=summary
+        )
+    else:
+        gate.model.return_value = CommitSecurityReview(
             head_sha=HEAD,
-            verdict="hold",
-            findings=[
-                SecurityFinding(file="p", line=1, impact="private supporting text")
-            ],
+            verdict=verdict,
+            findings=(
+                [SecurityFinding(file="p", line=1, impact=internal_evidence)]
+                if verdict == "hold"
+                else []
+            ),
+            summary=summary,
         )
 
-    monkeypatch.setattr(pr_security, "review_repository", review)
-    result = pr_security.judge(
-        {"repository": REPO, "base_sha": BASE, "head_sha": HEAD, "installation": 9},
-        "pr-token",
-    )
-    assert result["verdict"] == ("unavailable" if unavailable else "hold")
-    assert "private supporting text" not in result["reason"]
-    assert "findings" not in result
+    pr_security.enqueue(REPO, 5, BASE, HEAD, 9, 45, "review")
+    assert pr_security.work_once()
+    check = gate.checks[1]
+    assert check.output.summary == summary
+    assert check.conclusion == ("success" if verdict == "pass" else "action_required")
