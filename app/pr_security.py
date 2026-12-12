@@ -6,6 +6,7 @@ from typing import Any
 
 from github import Auth, Github, GithubIntegration, UnknownObjectException
 
+from app import pr_self_review
 from service.db import connect
 from service.pr_security_review import ReviewUnavailable, review_repository
 from service.review_budget import BudgetExhausted
@@ -65,9 +66,12 @@ def prepare_review(
     button_id=None,
     replace_id=None,
     actor=None,
+    pushed_head=None,
 ):
     token = authenticated(
-        installation, repository, {"checks": "write", "pull_requests": "read"}
+        installation,
+        repository,
+        {"checks": "write", "pull_requests": "write", "contents": "read"},
     )
     with Github(auth=Auth.Token(token), timeout=12) as github, connect() as db:
         db.execute(
@@ -82,23 +86,47 @@ def prepare_review(
         pr = repo.get_pull(number)
         if pr.state != "open":
             return False
-        row = db.execute(
-            "SELECT check_id FROM pr_security_prompt WHERE repository=%s AND pr=%s "
-            "AND installation=%s AND head_sha=%s AND base_ref=%s",
-            (repository, number, installation, pr.head.sha, pr.base.ref),
+        previous = db.execute(
+            "SELECT check_id,head_sha,base_ref FROM pr_security_prompt "
+            "WHERE repository=%s AND pr=%s AND installation=%s",
+            (repository, number, installation),
         ).fetchone()
+        changed = (
+            previous["head_sha"] != pr.head.sha
+            if previous
+            else pushed_head == pr.head.sha
+        )
+        row = (
+            previous
+            if previous and not changed and previous["base_ref"] == pr.base.ref
+            else None
+        )
         if button_id is not None and (not row or row["check_id"] != button_id):
             return False
+        exempt = pr_self_review.is_renovate(pr)
         if row and row["check_id"] != replace_id:
             check_id = row["check_id"]
+            if exempt:
+                check = repo.get_check_run(check_id)
+                if check.output.title != pr_self_review.EXEMPT["title"]:
+                    check.edit(
+                        status="completed",
+                        conclusion="success",
+                        output=pr_self_review.EXEMPT,
+                        actions=[],
+                    )
         else:
             check = repo.create_check_run(
                 name=CHECK,
                 head_sha=pr.head.sha,
                 status="completed",
-                conclusion="action_required",
-                output={"title": REQUEST_TITLE, "summary": REQUEST_HELP},
-                actions=[REQUEST_ACTION],
+                conclusion="success" if exempt else "action_required",
+                output=(
+                    pr_self_review.EXEMPT
+                    if exempt
+                    else {"title": REQUEST_TITLE, "summary": REQUEST_HELP}
+                ),
+                actions=[] if exempt else [REQUEST_ACTION],
             )
             check_id = check.id
             db.execute(
@@ -107,7 +135,11 @@ def prepare_review(
                 "head_sha=excluded.head_sha,base_ref=excluded.base_ref,installation=excluded.installation,check_id=excluded.check_id",
                 (repository, number, pr.head.sha, pr.base.ref, installation, check_id),
             )
-        if button_id is None and comment_id is None:
+        if not row or (button_id is None and comment_id is None) or exempt:
+            pr_self_review.sync_check(
+                repo, pr, exempt=exempt, reset=changed, existing=bool(row)
+            )
+        if exempt or (button_id is None and comment_id is None):
             return True
         used = db.execute(
             "SELECT 1 FROM pr_security_job WHERE check_id=%s", (check_id,)
@@ -173,11 +205,13 @@ def refresh_requested_checks(event: str, payload: dict[str, Any]) -> bool:
         and payload.get("action") == "edited"
         and "base" in payload.get("changes", {})
     )
-    notice = event == "pull_request" and payload.get("action") in {
-        "opened",
-        "reopened",
-        "synchronize",
-    }
+    notice = event == "pull_request" and (
+        payload.get("action") in {"opened", "reopened", "synchronize"}
+        or (
+            payload.get("action") in {"labeled", "unlabeled"}
+            and payload.get("label", {}).get("name", "").lower() == pr_self_review.LABEL
+        )
+    )
     if not (notice or review_event or base_changed):
         return False
     repository = payload["repository"]["full_name"]
@@ -185,7 +219,14 @@ def refresh_requested_checks(event: str, payload: dict[str, Any]) -> bool:
         return False
     pr = payload["pull_request"]
     if notice or base_changed:
-        prepare_review(repository, pr["number"], payload["installation"]["id"])
+        prepare_review(
+            repository,
+            pr["number"],
+            payload["installation"]["id"],
+            pushed_head=(
+                pr["head"]["sha"] if payload["action"] == "synchronize" else None
+            ),
+        )
         if notice:
             return True
     with connect() as db:

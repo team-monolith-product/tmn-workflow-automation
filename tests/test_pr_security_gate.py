@@ -10,7 +10,7 @@ import pytest
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
 
-from app import pr_security
+from app import pr_security, pr_self_review
 from service.db import connect
 from service.review_budget import BudgetExhausted, ReviewBudget
 
@@ -165,7 +165,9 @@ def test_push_and_open_never_queue_reviews(action, monkeypatch):
         == should_notify
     )
     if should_notify:
-        notify.assert_called_once_with(REPO, 5, 9)
+        notify.assert_called_once_with(
+            REPO, 5, 9, pushed_head=HEAD if action == "synchronize" else None
+        )
 
 
 def test_peer_review_without_request_cannot_start_a_judgment(database):
@@ -174,7 +176,7 @@ def test_peer_review_without_request_cannot_start_a_judgment(database):
 
 
 @pytest.fixture
-def gate(database, monkeypatch):
+def github_gate(monkeypatch):
     from app import github_deploy
     from service.pr_security_review import CommitSecurityReview
 
@@ -199,6 +201,8 @@ def gate(database, monkeypatch):
     repo.get_collaborator_permission.return_value = "write"
     pr = repo.get_pull.return_value
     pr.state = "open"
+    pr.number = 5
+    pr.labels = []
     pr.base.ref = "main"
     pr.base.sha = BASE
     pr.head.sha = HEAD
@@ -209,6 +213,9 @@ def gate(database, monkeypatch):
 
     def create(**kwargs):
         check = Mock(id=len(checks) + 1, status=kwargs["status"])
+        check.external_id = kwargs.get("external_id")
+        check.head_sha = kwargs["head_sha"]
+        check.app.id = pr_self_review.DEPLOY_APP_ID
         check.output = SimpleNamespace(**kwargs.get("output", {}))
         check.conclusion = kwargs.get("conclusion")
 
@@ -223,7 +230,172 @@ def gate(database, monkeypatch):
 
     repo.create_check_run.side_effect = create
     repo.get_check_run.side_effect = checks.__getitem__
+    repo.get_commit.return_value.get_check_runs.side_effect = lambda **kwargs: [
+        check for check in checks.values() if check.head_sha == pr.head.sha
+    ]
     return SimpleNamespace(repo=repo, pr=pr, model=model, deploy=deploy, checks=checks)
+
+
+@pytest.fixture
+def gate(database, github_gate):
+    return github_gate
+
+
+@pytest.fixture
+def prompt(github_gate, monkeypatch):
+    from contextlib import nullcontext
+
+    db = Mock()
+    row = None
+
+    def execute(statement, params):
+        nonlocal row
+        if statement.startswith("SELECT check_id,head_sha"):
+            return Mock(fetchone=Mock(return_value=row))
+        if statement.startswith("INSERT INTO pr_security_prompt"):
+            row = dict(head_sha=params[2], base_ref=params[3], check_id=params[5])
+        elif "pr_security_job" in statement:
+            pytest.fail("A check update must not queue a security review")
+
+    db.execute.side_effect = execute
+    monkeypatch.setattr(pr_security, "connect", lambda: nullcontext(db))
+    return github_gate
+
+
+def renovate(pr):
+    pr.user.id = pr_self_review.RENOVATE_ID
+    pr.user.type = "Bot"
+    pr.head.repo.id = pr.base.repo.id = 1
+    pr.commits = 1
+    commit = Mock(sha=pr.head.sha, parents=[BASE])
+    commit.author.id = pr_self_review.RENOVATE_ID
+    commit.committer.id = pr_self_review.GITHUB_WEB_FLOW_ID
+    commit.commit.verification.verified = True
+    pr.get_commits.return_value = [commit]
+    return commit
+
+
+def test_renovate_passes_both_checks_without_a_job(prompt):
+    renovate(prompt.pr)
+    assert pr_security.refresh_requested_checks("pull_request", event("opened"))
+    assert [c.kwargs["name"] for c in prompt.repo.create_check_run.call_args_list] == [
+        pr_security.CHECK,
+        pr_self_review.CHECK,
+    ]
+    assert prompt.repo.create_check_run.call_args_list[0].kwargs["actions"] == []
+    assert pr_security.prepare_review(REPO, 5, 9, comment_id=44, actor="dev")
+    assert len(prompt.checks) == 2
+    for check in prompt.checks.values():
+        assert check.conclusion == "success"
+        assert check.output.title == "Renovate 면제"
+    prompt.repo.create_label.assert_not_called()
+    prompt.model.assert_not_called()
+    prompt.deploy.assert_not_called()
+
+
+def test_renovate_updates_existing_pending_checks(prompt):
+    renovate(prompt.pr)
+    assert pr_security.prepare_review(REPO, 5, 9)
+    prompt.checks[1].output.title = pr_security.REQUEST_TITLE
+    prompt.checks[1].conclusion = "action_required"
+    del prompt.checks[2]
+    assert pr_security.prepare_review(REPO, 5, 9)
+    assert prompt.checks[1].conclusion == prompt.checks[2].conclusion == "success"
+    assert prompt.checks[1].edit.call_args.kwargs["actions"] == []
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "other_bot",
+        "fork",
+        "unsigned",
+        "committer",
+        "author",
+        "missing",
+        "stale",
+        "mixed",
+    ],
+)
+def test_only_verified_renovate_changes_are_exempt(prompt, case):
+    pr = prompt.pr
+    commit = renovate(pr)
+    if case == "other_bot":
+        pr.user.id = 55
+    elif case == "fork":
+        pr.head.repo.id = 2
+    elif case == "unsigned":
+        commit.commit.verification.verified = False
+    elif case == "committer":
+        commit.committer.id = 55
+    elif case == "author":
+        commit.author = None
+    elif case == "missing":
+        pr.commits = 2
+    elif case == "stale":
+        commit.sha = BASE
+    elif case == "mixed":
+        pr.commits = 2
+        pr.get_commits.return_value.insert(0, Mock(author=Mock(id=55)))
+    assert pr_security.prepare_review(REPO, 5, 9)
+    assert (
+        prompt.checks[1].conclusion == prompt.checks[2].conclusion == "action_required"
+    )
+
+
+def test_human_push_to_renovate_branch_requires_both_checks(prompt):
+    commit = renovate(prompt.pr)
+    assert pr_security.prepare_review(REPO, 5, 9)
+    prompt.pr.head.sha = commit.sha = "d" * 40
+    commit.author.id = 8
+    assert pr_security.refresh_requested_checks(
+        "pull_request", event("synchronize", commit.sha)
+    )
+    assert (
+        prompt.checks[3].conclusion == prompt.checks[4].conclusion == "action_required"
+    )
+
+
+def test_self_review_label_tracks_current_head_independently(prompt):
+    from github import UnknownObjectException
+
+    prompt.repo.get_label.side_effect = UnknownObjectException(404, {}, {})
+    assert pr_security.refresh_requested_checks("pull_request", event("opened"))
+    prompt.repo.create_label.assert_called_once()
+    check = prompt.checks[2]
+    assert check.conclusion == "action_required"
+    assert "반영" in check.output.summary and "gh pr" not in check.output.summary
+    label = {"name": "self-reviewed"}
+    assert not pr_security.refresh_requested_checks(
+        "pull_request", {**event("labeled"), "label": {"name": "other"}}
+    )
+    prompt.pr.labels = [SimpleNamespace(**label)]
+    assert pr_security.refresh_requested_checks(
+        "pull_request", {**event("labeled"), "label": label}
+    )
+    assert check.conclusion == "success"
+    prompt.pr.labels = []
+    assert pr_security.refresh_requested_checks(
+        "pull_request", {**event("unlabeled"), "label": label}
+    )
+    assert check.conclusion == "action_required"
+    prompt.pr.labels = [SimpleNamespace(**label)]
+    prompt.pr.head.sha = "c" * 40
+    assert pr_security.refresh_requested_checks(
+        "pull_request", event("synchronize", prompt.pr.head.sha)
+    )
+    assert prompt.checks[4].conclusion == "action_required"
+    assert pr_security.refresh_requested_checks(
+        "pull_request", {**event("labeled"), "label": label}
+    )
+    assert pr_security.refresh_requested_checks(
+        "pull_request", event("synchronize", prompt.pr.head.sha)
+    )
+    prompt.pr.remove_from_labels.assert_called_once_with("self-reviewed")
+    assert prompt.checks[4].conclusion == "success"
+    assert len(prompt.checks) == 4
+    prompt.checks[1].edit.assert_not_called()
+    prompt.checks[3].edit.assert_not_called()
 
 
 def peer_review(pr):
@@ -347,9 +519,9 @@ def test_fresh_pr_review_publishes_pass_after_a_held_check(gate):
 
     assert gate.model.call_count == 2
     assert gate.checks[1].conclusion == "action_required"
-    assert gate.checks[2].status == "completed"
-    assert gate.checks[2].conclusion == "success"
-    assert gate.checks[2].output.title == pr_security.AI_PASS
+    assert gate.checks[3].status == "completed"
+    assert gate.checks[3].conclusion == "success"
+    assert gate.checks[3].output.title == pr_security.AI_PASS
     gate.deploy.assert_not_called()
 
 
@@ -417,8 +589,8 @@ def test_placeholder_button_and_result_share_one_check(gate):
     for action in ("opened", "opened", "synchronize", "reopened"):
         assert pr_security.refresh_requested_checks("pull_request", event(action))
     create = gate.repo.create_check_run
-    create.assert_called_once()
-    args = create.call_args.kwargs
+    assert create.call_count == 2
+    args = create.call_args_list[0].kwargs
     assert args["actions"] == [pr_security.REQUEST_ACTION]
     assert len(args["actions"][0]["identifier"]) <= 20
     assert args["output"]["title"] == pr_security.REQUEST_TITLE
@@ -446,7 +618,7 @@ def test_placeholder_button_and_result_share_one_check(gate):
     assert pr_security.work_once()
     assert gate.checks[1].conclusion == "success"
     gate.model.assert_called_once()
-    create.assert_called_once()
+    assert create.call_count == 2
     gate.repo.get_issue.assert_not_called()
 
 
@@ -465,7 +637,7 @@ def test_comment_uses_button_check_when_webhooks_arrive_out_of_order(gate):
     assert pr_security.work_once()
     assert not pr_security.work_once()
     gate.model.assert_called_once()
-    gate.repo.create_check_run.assert_called_once()
+    assert gate.repo.create_check_run.call_count == 2
 
 
 def test_old_button_never_requests_review_for_new_commit(gate):
@@ -477,9 +649,9 @@ def test_old_button_never_requests_review_for_new_commit(gate):
     )
     assert not pr_security.refresh_requested_checks("check_run", button())
     assert not pr_security.work_once()
-    assert gate.repo.create_check_run.call_count == 2
+    assert gate.repo.create_check_run.call_count == 4
     assert pr_security.refresh_requested_checks(
-        "check_run", button(2, gate.pr.head.sha)
+        "check_run", button(3, gate.pr.head.sha)
     )
     assert pr_security.work_once()
     gate.model.assert_called_once_with(
@@ -499,10 +671,10 @@ def test_base_can_advance_before_click_and_moving_during_review_restores_button(
     gate.model.side_effect = advance
     assert pr_security.work_once()
     assert gate.checks[1].conclusion == "cancelled"
-    assert gate.checks[2].output.title == pr_security.REQUEST_TITLE
+    assert gate.checks[3].output.title == pr_security.REQUEST_TITLE
     assert not pr_security.work_once()
     assert not pr_security.refresh_requested_checks("check_run", button())
-    assert pr_security.refresh_requested_checks("check_run", button(2))
+    assert pr_security.refresh_requested_checks("check_run", button(3))
 
 
 @pytest.mark.parametrize("command", ["review", "deploy"])
