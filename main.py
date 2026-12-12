@@ -22,6 +22,7 @@ from app.helm_promotion import router as helm_promotion_router
 from app.package_promotion import router as package_promotion_router
 from app.github_deploy import router as github_deploy_router
 from app.pr_security import run_worker
+from scripts.github_admin.sync_pr_checks import run_sync
 from app.knowledge_mcp import (
     build_mcp as build_knowledge_mcp,
     build_mcp_app as build_knowledge_mcp_app,
@@ -106,6 +107,7 @@ async def lifespan(_app: FastAPI):
         operations_task_mcp.session_manager.run(),
     ):
         workers = [asyncio.create_task(run_worker()) for _ in range(4)]
+        workers.append(asyncio.create_task(run_sync()))
         try:
             yield
         finally:

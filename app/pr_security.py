@@ -136,9 +136,7 @@ def prepare_review(
                 (repository, number, pr.head.sha, pr.base.ref, installation, check_id),
             )
         if not row or (button_id is None and comment_id is None) or exempt:
-            pr_self_review.sync_check(
-                repo, pr, exempt=exempt, reset=changed, existing=bool(row)
-            )
+            pr_self_review.sync_check(repo, pr, exempt=exempt, reset=changed)
         if exempt or (button_id is None and comment_id is None):
             return True
         used = db.execute(
