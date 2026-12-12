@@ -51,11 +51,18 @@ def ensure_label(repo: Repository) -> None:
         repo.get_label(LABEL)
 
 
-def sync_check(
-    repo: Repository, pr: PullRequest, *, exempt: bool, reset: bool, existing: bool
-) -> None:
+def sync_check(repo: Repository, pr: PullRequest, *, exempt: bool, reset: bool) -> None:
+    external_id = f"self-review/{pr.number}"
+    check = next(
+        (
+            run
+            for run in repo.get_commit(pr.head.sha).get_check_runs(check_name=CHECK)
+            if run.external_id == external_id and run.app.id == DEPLOY_APP_ID
+        ),
+        None,
+    )
     labeled = any(label.name.lower() == LABEL for label in pr.labels)
-    if reset and labeled:
+    if labeled and (reset or check is None):
         try:
             pr.remove_from_labels(LABEL)
         except UnknownObjectException:
@@ -68,16 +75,10 @@ def sync_check(
     else:
         output = {"title": "자가 리뷰 필요", "summary": HELP}
     conclusion = "success" if exempt or labeled else "action_required"
-    external_id = f"self-review/{pr.number}"
-    if existing:
-        for check in repo.get_commit(pr.head.sha).get_check_runs(check_name=CHECK):
-            if check.external_id == external_id and check.app.id == DEPLOY_APP_ID:
-                if (
-                    check.conclusion != conclusion
-                    or check.output.title != output["title"]
-                ):
-                    check.edit(status="completed", conclusion=conclusion, output=output)
-                return
+    if check is not None:
+        if check.conclusion != conclusion or check.output.title != output["title"]:
+            check.edit(status="completed", conclusion=conclusion, output=output)
+        return
     if not exempt and not labeled:
         ensure_label(repo)
     repo.create_check_run(

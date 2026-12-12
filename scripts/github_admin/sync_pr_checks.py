@@ -57,12 +57,11 @@ async def run_sync() -> None:
         return
     while True:
         try:
-            await sync_once()
+            failed = await sync_once()
         except Exception:
             LOG.exception("PR 검사 동기화를 시작하거나 완료하지 못했습니다.")
-            await asyncio.sleep(RETRY)
-        else:
-            await asyncio.sleep(INTERVAL)
+            failed = 1
+        await asyncio.sleep(RETRY if failed else INTERVAL)
 
 
 if __name__ == "__main__":

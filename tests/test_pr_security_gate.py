@@ -398,6 +398,32 @@ def test_self_review_label_tracks_current_head_independently(prompt):
     prompt.checks[3].edit.assert_not_called()
 
 
+@pytest.mark.parametrize("has_security_prompt", [False, True])
+def test_backfill_clears_labels_without_a_self_review_check(
+    prompt, has_security_prompt
+):
+    if has_security_prompt:
+        assert pr_security.prepare_review(REPO, 5, 9)
+        del prompt.checks[2]
+
+    label = {"name": "self-reviewed"}
+    prompt.pr.labels = [SimpleNamespace(**label)]
+    prompt.pr.remove_from_labels.side_effect = lambda *_: prompt.pr.labels.clear()
+    assert pr_security.prepare_review(REPO, 5, 9)
+    check = prompt.checks[2]
+    assert check.conclusion == "action_required"
+    assert pr_security.refresh_requested_checks("pull_request", event("synchronize"))
+    assert check.conclusion == "action_required"
+
+    prompt.pr.labels = [SimpleNamespace(**label)]
+    assert pr_security.refresh_requested_checks(
+        "pull_request", {**event("labeled"), "label": label}
+    )
+    assert pr_security.refresh_requested_checks("pull_request", event("synchronize"))
+    assert check.conclusion == "success"
+    prompt.pr.remove_from_labels.assert_called_once_with("self-reviewed")
+
+
 def peer_review(pr):
     pr.get_reviews.return_value = [
         SimpleNamespace(

@@ -59,14 +59,18 @@ async def test_refresh_isolates_errors_and_never_requests_ai(monkeypatch):
 
 async def test_background_sync_runs_on_start_retries_and_stops(monkeypatch):
     monkeypatch.delenv("DEPLOY_APP_PRIVATE_KEY", raising=False)
-    once = AsyncMock(side_effect=[RuntimeError(), 0])
+    once = AsyncMock(side_effect=[RuntimeError(), 1, 0])
     monkeypatch.setattr(sync, "sync_once", once)
     await sync.run_sync()
     once.assert_not_awaited()
     monkeypatch.setenv("DEPLOY_APP_CLIENT_ID", "app")
     monkeypatch.setenv("DEPLOY_APP_PRIVATE_KEY", "test")
-    sleep = AsyncMock(side_effect=[None, asyncio.CancelledError()])
+    sleep = AsyncMock(side_effect=[None, None, asyncio.CancelledError()])
     monkeypatch.setattr(sync.asyncio, "sleep", sleep)
     with pytest.raises(asyncio.CancelledError):
         await sync.run_sync()
-    assert sleep.await_args_list == [call(sync.RETRY), call(sync.INTERVAL)]
+    assert sleep.await_args_list == [
+        call(sync.RETRY),
+        call(sync.RETRY),
+        call(sync.INTERVAL),
+    ]
