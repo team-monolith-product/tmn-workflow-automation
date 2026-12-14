@@ -2,9 +2,17 @@ import asyncio
 import json
 import logging
 import re
-from typing import Any
+from typing import Any, Literal
 
-from github import Auth, Github, GithubIntegration, UnknownObjectException
+from github import (
+    Auth,
+    Github,
+    GithubException,
+    GithubIntegration,
+    UnknownObjectException,
+)
+from github.Repository import Repository
+from requests import RequestException
 
 from app import pr_self_review
 from service.db import connect
@@ -54,6 +62,29 @@ def enqueue(
             "INSERT INTO pr_security_job(repository,pr,base_sha,head_sha,installation,comment_id,command) "
             "VALUES (%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(repository,comment_id) DO NOTHING",
             (repository, pr, base, head, installation, comment, command),
+        )
+
+
+def set_review_reaction(
+    repo: Repository, number: int, comment_id: int, content: Literal["eyes", "+1", "-1"]
+) -> None:
+    try:
+        comment = repo.get_issue(number).get_comment(comment_id)
+        current = comment.create_reaction(content)
+        if content == "eyes":
+            return
+        for reaction in comment.get_reactions():
+            if (
+                reaction.content in {"eyes", "+1", "-1"}
+                and reaction.content != content
+                and reaction.user is not None
+                and reaction.user.id == current.user.id
+            ):
+                if not comment.delete_reaction(reaction.id):
+                    LOG.warning("Could not remove review reaction %s", reaction.id)
+    except (GithubException, RequestException):
+        LOG.exception(
+            "Could not update security review reaction on comment %s", comment_id
         )
 
 
@@ -137,6 +168,8 @@ def prepare_review(
             )
         if not row or (button_id is None and comment_id is None) or exempt:
             pr_self_review.sync_check(repo, pr, exempt=exempt, reset=changed)
+        if exempt and comment_id is not None:
+            set_review_reaction(repo, number, comment_id, "+1")
         if exempt or (button_id is None and comment_id is None):
             return True
         used = db.execute(
@@ -144,7 +177,7 @@ def prepare_review(
         ).fetchone()
         if used and button_id is not None:
             return True
-        db.execute(
+        inserted = db.execute(
             "INSERT INTO pr_security_job(repository,pr,base_sha,head_sha,base_ref,installation,comment_id,command,check_id) "
             "VALUES (%s,%s,%s,%s,%s,%s,%s,'review',%s) ON CONFLICT DO NOTHING",
             (
@@ -158,6 +191,8 @@ def prepare_review(
                 None if used else check_id,
             ),
         )
+        if comment_id is not None and inserted.rowcount:
+            set_review_reaction(repo, number, comment_id, "eyes")
         return True
 
 
@@ -387,10 +422,15 @@ def process(job) -> None:
 
     repository = job["repository"]
     deploy = job["command"] == "deploy"
+    comment_id = None if deploy else job["comment_id"]
     token = authenticated(
         job["installation"],
         repository,
-        {"contents": "read", "checks": "write", "pull_requests": "read"},
+        {
+            "contents": "read",
+            "checks": "write",
+            "pull_requests": "write" if comment_id is not None else "read",
+        },
     )
     with Github(auth=Auth.Token(token), timeout=15) as github:
         repo = github.get_repo(repository, lazy=True)
@@ -412,6 +452,8 @@ def process(job) -> None:
         check = repo.get_check_run(job["check_id"]) if job["check_id"] else None
 
         def cancel():
+            if comment_id is not None:
+                set_review_reaction(repo, job["pr"], comment_id, "-1")
             if check is not None:
                 check.edit(
                     status="completed",
@@ -481,6 +523,10 @@ def process(job) -> None:
                 output={"title": title, "summary": summary[:60000]},
                 actions=[],
             )
+            if comment_id is not None:
+                set_review_reaction(
+                    repo, job["pr"], comment_id, "+1" if passed or approved else "-1"
+                )
 
         if deploy and (passed or approved):
             execute(

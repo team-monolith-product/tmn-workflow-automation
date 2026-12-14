@@ -2,11 +2,12 @@ import os
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 from uuid import uuid4
 
 import psycopg
 import pytest
+from github import GithubException
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
 
@@ -197,6 +198,9 @@ def github_gate(monkeypatch):
     deploy = Mock()
     monkeypatch.setattr(github_deploy, "execute", deploy)
     repo = connection.get_repo.return_value
+    comment = repo.get_issue.return_value.get_comment.return_value
+    comment.get_reactions.return_value = []
+    comment.create_reaction.return_value.user.id = 123
     repo.get_branch.return_value.commit.sha = BASE
     repo.get_collaborator_permission.return_value = "write"
     pr = repo.get_pull.return_value
@@ -233,7 +237,9 @@ def github_gate(monkeypatch):
     repo.get_commit.return_value.get_check_runs.side_effect = lambda **kwargs: [
         check for check in checks.values() if check.head_sha == pr.head.sha
     ]
-    return SimpleNamespace(repo=repo, pr=pr, model=model, deploy=deploy, checks=checks)
+    return SimpleNamespace(
+        repo=repo, pr=pr, model=model, deploy=deploy, checks=checks, comment=comment
+    )
 
 
 @pytest.fixture
@@ -284,6 +290,7 @@ def test_renovate_passes_both_checks_without_a_job(prompt):
     ]
     assert prompt.repo.create_check_run.call_args_list[0].kwargs["actions"] == []
     assert pr_security.prepare_review(REPO, 5, 9, comment_id=44, actor="dev")
+    prompt.comment.create_reaction.assert_called_once_with("+1")
     assert len(prompt.checks) == 2
     for check in prompt.checks.values():
         assert check.conclusion == "success"
@@ -445,6 +452,7 @@ def test_held_deploy_resumes_only_after_current_peer_approval(gate):
     assert pr_security.work_once()
     gate.model.assert_called_once()
     assert check.conclusion == "success"
+    gate.repo.get_issue.assert_not_called()
     gate.deploy.assert_called_once_with(
         9,
         {
@@ -460,19 +468,61 @@ def test_held_deploy_resumes_only_after_current_peer_approval(gate):
 
 
 def test_merge_approval_can_be_dismissed_without_model_or_deployment(gate):
-    pr_security.enqueue(REPO, 5, BASE, HEAD, 9, 45, "review")
+    assert pr_security.prepare_review(REPO, 5, 9, comment_id=45, actor="dev")
+    gate.repo.get_issue.assert_called_once_with(5)
+    gate.repo.get_issue.return_value.get_comment.assert_called_once_with(45)
+    gate.comment.create_reaction.assert_called_once_with("eyes")
+    gate.comment.get_reactions.return_value = [
+        Mock(id=1, content="eyes", user=Mock(id=123)),
+        Mock(id=2, content="eyes", user=Mock(id=456)),
+        Mock(id=3, content="heart", user=Mock(id=123)),
+        Mock(id=4, content="-1", user=Mock(id=123)),
+    ]
     assert pr_security.work_once()
+    gate.comment.delete_reaction.assert_called_once_with(1)
+    gate.comment.get_reactions.return_value = [
+        Mock(id=4, content="-1", user=Mock(id=123)),
+        Mock(id=5, content="-1", user=Mock(id=456)),
+    ]
     peer_review(gate.pr)
     assert pr_security.refresh_requested_checks("pull_request_review", event())
     assert pr_security.work_once()
     assert gate.checks[1].conclusion == "success"
+    gate.comment.delete_reaction.assert_called_with(4)
+    gate.comment.get_reactions.return_value = [
+        Mock(id=6, content="+1", user=Mock(id=123))
+    ]
     gate.pr.get_reviews.return_value = []
     assert pr_security.refresh_requested_checks(
         "pull_request_review", event("dismissed")
     )
     assert pr_security.work_once()
     assert gate.checks[1].conclusion == "action_required"
+    assert gate.comment.create_reaction.call_args_list == [
+        call("eyes"),
+        call("-1"),
+        call("+1"),
+        call("-1"),
+    ]
+    assert gate.comment.delete_reaction.call_args_list == [call(1), call(4), call(6)]
     gate.deploy.assert_not_called()
+    gate.model.assert_called_once()
+
+
+def test_cancelled_comment_review_marks_the_request(gate):
+    assert pr_security.prepare_review(REPO, 5, 9, comment_id=45, actor="dev")
+    gate.pr.head.sha = "c" * 40
+    assert pr_security.work_once()
+    assert gate.comment.create_reaction.call_args_list == [call("eyes"), call("-1")]
+    gate.model.assert_not_called()
+
+
+def test_deleted_comment_does_not_block_or_repeat_review(gate):
+    gate.comment.create_reaction.side_effect = GithubException(404, {}, {})
+    assert pr_security.prepare_review(REPO, 5, 9, comment_id=45, actor="dev")
+    assert pr_security.work_once()
+    assert gate.checks[1].conclusion == "action_required"
+    assert not pr_security.work_once()
     gate.model.assert_called_once()
 
 
@@ -662,6 +712,7 @@ def test_comment_uses_button_check_when_webhooks_arrive_out_of_order(gate):
     pr_security.queue_request(9, inputs)
     assert pr_security.work_once()
     assert not pr_security.work_once()
+    assert gate.comment.create_reaction.call_args_list == [call("eyes"), call("-1")]
     gate.model.assert_called_once()
     assert gate.repo.create_check_run.call_count == 2
 
@@ -719,6 +770,7 @@ def test_outside_comment_cannot_spend_budget_or_deploy(gate, command):
     assert not pr_security.work_once()
     gate.deploy.assert_not_called()
     gate.model.assert_not_called()
+    gate.repo.get_issue.assert_not_called()
 
 
 @pytest.mark.parametrize("verdict", ["pass", "hold", "unavailable"])
@@ -735,6 +787,9 @@ def test_check_publishes_terra_summary(gate, verdict):
     check = gate.checks[1]
     assert check.output.summary == summary
     assert check.conclusion == ("success" if verdict == "pass" else "action_required")
+    gate.comment.create_reaction.assert_called_once_with(
+        "+1" if verdict == "pass" else "-1"
+    )
 
 
 @pytest.mark.parametrize("visibility", ["public", "private"])
