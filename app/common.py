@@ -810,18 +810,6 @@ async def answer(
         )
     )
 
-    # Slack 스레드 링크 만들기
-    # Slack 메시지 링크 형식: https://<workspace>.slack.com/archives/<channel_id>/p<message_ts>
-    # thread_ts는 보통 소수점 형태 ex) 1690891234.123456이므로 '.' 제거
-    slack_workspace = "monolith-keb2010"  # 실제 워크스페이스 도메인으로 변경 필요
-    thread_ts_for_link = thread_ts.replace(".", "")
-    slack_thread_url = (
-        f"https://{slack_workspace}.slack.com"
-        f"/archives/{channel}/p{thread_ts_for_link}"
-    )
-
-    user_email = user_profile.get("profile", {}).get("email")
-
     chat_model = ChatOpenAI(
         model=DEFAULT_MODEL, output_version=RESPONSES_OUTPUT_VERSION
     )

@@ -92,7 +92,7 @@ def main():
 
     # List streams
     log_group = "/aws/containerinsights/ped-eks-cluster-v2-service-all-prd/application"
-    streams = list_streams(client, log_group, args.pod_name)
+    list_streams(client, log_group, args.pod_name)
 
     return 0
 
