@@ -383,7 +383,8 @@ def test_self_review_label_tracks_current_head_independently(prompt):
     prompt.repo.create_label.assert_called_once()
     check = prompt.checks[2]
     assert check.conclusion == "action_required"
-    assert "반영" in check.output.summary and "gh pr" not in check.output.summary
+    assert "반영" in check.output.summary
+    assert "gh pr" not in check.output.summary
     label = {"name": "self-reviewed"}
     assert not pr_security.refresh_requested_checks(
         "pull_request", {**event("labeled"), "label": {"name": "other"}}
@@ -792,7 +793,8 @@ def test_placeholder_button_and_result_share_one_check(gate):
     assert len(args["actions"][0]["identifier"]) <= 20
     assert args["output"]["title"] == pr_security.REQUEST_TITLE
     assert pr_security.REVIEW_COMMAND in args["output"]["summary"]
-    assert args["conclusion"] == "action_required" and args["head_sha"] == HEAD
+    assert args["conclusion"] == "action_required"
+    assert args["head_sha"] == HEAD
     assert not pr_security.work_once()
     gate.model.assert_not_called()
     assert not pr_security.refresh_requested_checks(

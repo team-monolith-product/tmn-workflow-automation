@@ -99,7 +99,8 @@ def test_to_announcement_prespec_maps_fields():
     assert a.proc_class == "정보시스템개발서비스"  # prdctDtlList 세부품명
     assert a.spec_docs == [{"name": "규격서1", "url": "http://spec/1"}]
     # 사전규격엔 낙찰방식 없음 → 게이트 수의시담/실적 룰 비적용
-    assert a.award_method == "" and a.result_competition == ""
+    assert a.award_method == ""
+    assert a.result_competition == ""
 
 
 # --- dedupe ---
@@ -161,7 +162,8 @@ def test_gate_pass_with_region_industry_flags():
 def test_triage_matches_capability_keyword():
     kw_index = {"codle": ["코딩교육", "LMS"], "judge": ["자동채점"]}
     matched = stages.triage(_ann(title="초중등 코딩교육 플랫폼 구축"), kw_index)
-    assert "codle" in matched and "judge" not in matched
+    assert "codle" in matched
+    assert "judge" not in matched
 
 
 def test_triage_no_match():
@@ -205,7 +207,9 @@ def test_decide_recommend_label():
     ev = _eval(90, 80, 60, 40)
     d = stages.decide(_ann(), GateResult("pass"), ev, [], _KN())
     # 0.4*90+0.3*80+0.2*60+0.1*40 = 36+24+12+4 = 76
-    assert d.score == 76.0 and d.label == "입찰추천" and d.wired_risk == "low"
+    assert d.score == 76.0
+    assert d.label == "입찰추천"
+    assert d.wired_risk == "low"
     assert d.matched_assets == ["codle"]
 
 
@@ -317,8 +321,12 @@ def test_clean_text_strips_record_tag_noise():
 
     # HWP 레코드 태그 깨짐(捤獥 등 CJK 한자)은 제거되고 한글/숫자는 보존
     out = enrich.clean_text("捤獥 사업범위 1. 과업 内容 abc 123")
-    assert "사업범위" in out and "과업" in out and "abc" in out and "123" in out
-    assert "捤獥" not in out and "内" not in out
+    assert "사업범위" in out
+    assert "과업" in out
+    assert "abc" in out
+    assert "123" in out
+    assert "捤獥" not in out
+    assert "内" not in out
 
 
 def test_enrich_ranks_and_budgets(monkeypatch):
@@ -423,8 +431,10 @@ def test_collect_isolates_source_failure(monkeypatch, tmp_path):
 
     win = ("202605290000", "202605292359")
     out = sources.collect(_g2b("servc", "thng"), win)
-    assert len(out) == 1 and out[0].title == "코딩교육 플랫폼"  # 실패 소스만 빠짐
-    assert len(captured) == 1 and isinstance(captured[0], requests.HTTPError)
+    assert len(out) == 1  # 실패 소스만 빠짐
+    assert out[0].title == "코딩교육 플랫폼"
+    assert len(captured) == 1
+    assert isinstance(captured[0], requests.HTTPError)
 
 
 # --- knowledge 로딩 (실파일) ---
@@ -462,7 +472,8 @@ def test_assets_are_filtered_by_track_tag():
     assert len(content) < len(dev)
     # 태그대로 노출: 콘텐츠 저작은 콘텐츠에, 인프라는 콘텐츠에서 빠진다
     assert "course_authoring" in content_ids
-    assert "gov_cloud_infra" in dev_ids and "gov_cloud_infra" not in content_ids
+    assert "gov_cloud_infra" in dev_ids
+    assert "gov_cloud_infra" not in content_ids
     # 모든 트랙뷰 자산은 자기 트랙 태그를 가진다
     assert all("edu" in a.get("tracks", []) for a in edu)
 

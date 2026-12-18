@@ -98,7 +98,8 @@ def test_full_run_promotes_misses_without_replaying_screen(monkeypatch, dataset)
     assert updated["sensitive"]["20"] == updated["sensitive"]["21"] == 0
     assert [r["stage"] for r in rows] == ["sensitive"] * 20 + ["remaining"] * 78
     second, _, _ = simulate(monkeypatch, dataset, updated, {"20": "hold"})
-    assert len(second) == 20 and "20" in second
+    assert len(second) == 20
+    assert "20" in second
 
 
 def test_repeats_count_as_one_round_and_one_miss_is_enough(monkeypatch, dataset):

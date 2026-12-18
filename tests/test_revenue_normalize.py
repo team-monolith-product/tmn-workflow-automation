@@ -39,11 +39,13 @@ def test_rows_keep_fiscal_year_planned_and_old_category_mapping():
     old = next(
         r for r in rows if r["customer"] == "금성출판사" and r["status"] == "issued"
     )
-    assert old["year"] == 2025 and old["issued_on"] == date(2024, 12, 30)
+    assert old["year"] == 2025
+    assert old["issued_on"] == date(2024, 12, 30)
     assert old["category"] == "4. 플랫폼 제공 개발"
     new = next(r for r in rows if r["customer"] == "도담고등학교")
     assert new["category"] == "1. 코들 라이선스"
-    assert new["subcategory"] == "학교 판매(초·중·고)" and new["note"] == "1학기"
+    assert new["subcategory"] == "학교 판매(초·중·고)"
+    assert new["note"] == "1학기"
     planned = next(r for r in rows if r["status"] == "planned")
     assert planned["issued_on"] is None
     assert sum(r["amount"] for r in rows if r["status"] == "issued") == 3500000

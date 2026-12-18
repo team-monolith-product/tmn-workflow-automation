@@ -141,7 +141,8 @@ def test_SNS_검증은_검사한_URL_에서만_인증서를_받는다(monkeypatc
     )
 
     # Then : 맞는 것만 통과하고, 인증서는 AWS 호스트에서만 받는다
-    assert good and not forged
+    assert good
+    assert not forged
     assert fetched == [cert_url]
 
 

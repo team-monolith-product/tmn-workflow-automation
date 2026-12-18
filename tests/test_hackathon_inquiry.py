@@ -514,7 +514,8 @@ async def test_휴가가_풀리면_휴가_동안_김세윤_님께_간_문의를_
     # Then : 이주현 님께 그 문의를 DM 하고, 다음 회차에는 다시 보내지 않는다
     kwargs = client.chat_postMessage.call_args.kwargs
     assert kwargs["channel"] == app_inquiry.OWNER_USER_ID
-    assert "휴가 동안" in kwargs["text"] and "다라중학교" in kwargs["text"]
+    assert "휴가 동안" in kwargs["text"]
+    assert "다라중학교" in kwargs["text"]
     client.chat_postMessage.reset_mock()
     await app_inquiry.remind_unconfirmed(client)
     client.chat_postMessage.assert_not_called()
@@ -711,7 +712,8 @@ async def test_담당자의_상담_댓글을_노션_통화_기록에_옮기고_�
         channel=app_inquiry.CHANNEL_ID, timestamp=comment["ts"], name="memo"
     )
     reply = client.chat_postMessage.call_args.kwargs["text"]
-    assert "노션에 기록했습니다" in reply and "통화 기록 1 추가" in reply
+    assert "노션에 기록했습니다" in reply
+    assert "통화 기록 1 추가" in reply
 
 
 async def test_막_단_댓글은_이어_쓸_수_있게_조금_기다린다(consult_env, monkeypatch):

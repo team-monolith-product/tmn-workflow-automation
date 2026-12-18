@@ -143,7 +143,8 @@ def test_filters_paging_and_query_injection(revenue_database):
             + [rows[-1]],
         )
     page = dashboard_data(2025, page=2)
-    assert page["count"] == 105 and len(page["rows"]) == 5
+    assert page["count"] == 105
+    assert len(page["rows"]) == 5
     assert {r["item"] for r in page["rows"]} == {f"item-{i:03d}" for i in range(5)}
     assert dashboard_data(2026, status="planned")["count"] == 1
     assert dashboard_data(2025, search="' OR true --")["count"] == 0
@@ -157,7 +158,8 @@ def test_empty_database_renders_zero_totals(revenue_database):
         conn.execute("DELETE FROM revenue_transactions")
     data = dashboard_data()
     assert data["year"] is None
-    assert data["rows"] == [] and data["totals"]["issued"] == 0
+    assert data["rows"] == []
+    assert data["totals"]["issued"] == 0
 
 
 def test_charts_cover_all_rows_and_years_independently_of_detail_page(revenue_database):
@@ -182,7 +184,9 @@ def test_charts_cover_all_rows_and_years_independently_of_detail_page(revenue_da
     assert sum(r["amount"] for r in data["charts"]["customers"]) == 5565
     assert {r["year"] for r in data["charts"]["monthly"]} == {2025, 2026}
     group = next(r for r in data["charts"]["groups"] if r["year"] == 2026)
-    assert group["amount"] == 5565 and group["count"] == 105 and group["matched"] == 1
+    assert group["amount"] == 5565
+    assert group["count"] == 105
+    assert group["matched"] == 1
     assert data["charts"]["subgroups"][0]["amount"] == 1
     assert sum(r["count"] for r in data["charts"]["sizes"]) == 105
     assert data["charts"]["size_stats"]["median"] == 53
@@ -190,7 +194,8 @@ def test_charts_cover_all_rows_and_years_independently_of_detail_page(revenue_da
     budget = dashboard_data(2026, "budget_sources", bucket="自체")
     assert budget["count"] == 0
     budget = dashboard_data(2026, "budget_sources", bucket="자체", page=2)
-    assert budget["count"] == 105 and len(budget["rows"]) == 5
+    assert budget["count"] == 105
+    assert len(budget["rows"]) == 5
     assert {r["amount"] for r in budget["charts"]["groups"] if r["year"] == 2026} == {
         5565
     }

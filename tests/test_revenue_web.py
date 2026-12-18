@@ -57,10 +57,8 @@ def test_로그인_없으면_admin_rails_인가_화면으로_보낸다(client):
 
     assert response.status_code == 302
     location = urlparse(response.headers["location"])
-    assert (
-        location.netloc == "admin-rails.codle.io"
-        and location.path == "/oauth/authorize"
-    )
+    assert location.netloc == "admin-rails.codle.io"
+    assert location.path == "/oauth/authorize"
     query = parse_qs(location.query)
     assert query["client_id"] == ["client-uid"]
     assert query["redirect_uri"] == [f"{BASE}/revenue/callback"]
@@ -99,7 +97,8 @@ def test_콜백은_코드를_토큰으로_바꿔_쿠키에_두고_대시보드�
     assert cookie(client, REFRESH_COOKIE) == "rt-1"
     assert cookie(client, PKCE_COOKIE) is None
     args = exchange.await_args.args
-    assert args[0] == "abc" and args[1] == f"{BASE}/revenue/callback"
+    assert args[0] == "abc"
+    assert args[1] == f"{BASE}/revenue/callback"
     assert args[2] == "client-uid"
 
 

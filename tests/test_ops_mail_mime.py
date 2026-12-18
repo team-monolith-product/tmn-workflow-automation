@@ -93,7 +93,8 @@ def test_첨부로_전달한_메일은_eml_로_꺼내고_빈_첨부는_뺀다():
         ("attachment-1.eml", "message/rfc822")
     ]
     assert b"Subject:" in mail.attachments[0].data
-    assert mail.message_id.startswith("<") and mail.message_id.endswith(">")
+    assert mail.message_id.startswith("<")
+    assert mail.message_id.endswith(">")
 
 
 def test_첨부로_전달한_메일의_인코딩_안_된_한글_헤더는_받은_그대로_붙인다():

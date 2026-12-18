@@ -99,7 +99,8 @@ def test_후보_목록에_이름과_id와_수정일이_같이_나온다():
     out = locate.render_candidates(FILES[:2])
 
     assert "복사본" in out
-    assert "AAA" in out and "BBB" in out
+    assert "AAA" in out
+    assert "BBB" in out
     assert "2026-08-15" in out
 
 
