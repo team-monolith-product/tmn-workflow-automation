@@ -204,10 +204,7 @@ def get_in_progress_tasks(
         for status in db_config.in_progress_statuses
     ]
     results = notion.data_sources.query(
-        **{
-            "data_source_id": db_config.data_source_id,
-            "filter": {"or": status_filters},
-        }
+        data_source_id=db_config.data_source_id, filter={"or": status_filters}
     )
 
     tasks = []

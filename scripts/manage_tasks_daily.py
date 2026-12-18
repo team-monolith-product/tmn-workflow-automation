@@ -206,18 +206,16 @@ def alert_overdue_tasks(
         {"property": props.status, "status": {"equals": s}} for s in all_active
     ]
     results = notion.data_sources.query(
-        **{
-            "data_source_id": db_config.data_source_id,
-            "filter": {
-                "and": [
-                    {"or": status_filters},
-                    {
-                        "property": props.end_date,
-                        "formula": {"date": {"before": today.isoformat()}},
-                    },
-                ]
-            },
-        }
+        data_source_id=db_config.data_source_id,
+        filter={
+            "and": [
+                {"or": status_filters},
+                {
+                    "property": props.end_date,
+                    "formula": {"date": {"before": today.isoformat()}},
+                },
+            ]
+        },
     )
 
     items = []
@@ -251,22 +249,20 @@ def alert_pending_but_started_tasks(
         for s in db_config.pending_statuses
     ]
     results = notion.data_sources.query(
-        **{
-            "data_source_id": db_config.data_source_id,
-            "filter": {
-                "and": [
-                    (
-                        {"or": pending_filters}
-                        if len(pending_filters) > 1
-                        else pending_filters[0]
-                    ),
-                    {
-                        "property": props.start_date,
-                        "formula": {"date": {"before": today.isoformat()}},
-                    },
-                ]
-            },
-        }
+        data_source_id=db_config.data_source_id,
+        filter={
+            "and": [
+                (
+                    {"or": pending_filters}
+                    if len(pending_filters) > 1
+                    else pending_filters[0]
+                ),
+                {
+                    "property": props.start_date,
+                    "formula": {"date": {"before": today.isoformat()}},
+                },
+            ]
+        },
     )
 
     items = []
@@ -296,15 +292,13 @@ def alert_no_due_tasks(
         for s in db_config.in_progress_statuses
     ]
     results = notion.data_sources.query(
-        **{
-            "data_source_id": db_config.data_source_id,
-            "filter": {
-                "and": [
-                    {"or": in_progress_filters},
-                    {"property": props.timeline, "date": {"is_empty": True}},
-                ]
-            },
-        }
+        data_source_id=db_config.data_source_id,
+        filter={
+            "and": [
+                {"or": in_progress_filters},
+                {"property": props.timeline, "date": {"is_empty": True}},
+            ]
+        },
     )
 
     items = []
@@ -336,10 +330,7 @@ def alert_no_tasks(
         for s in db_config.in_progress_statuses
     ]
     in_progress_tasks = notion.data_sources.query(
-        **{
-            "data_source_id": db_config.data_source_id,
-            "filter": {"or": in_progress_filters},
-        }
+        data_source_id=db_config.data_source_id, filter={"or": in_progress_filters}
     )
 
     assigned_emails = set()
@@ -400,22 +391,20 @@ def alert_no_upcoming_tasks(
         {"property": props.status, "status": {"equals": s}} for s in all_active
     ]
     upcoming_tasks = notion.data_sources.query(
-        **{
-            "data_source_id": db_config.data_source_id,
-            "filter": {
-                "and": [
-                    {"or": status_filters},
-                    {
-                        "property": props.start_date,
-                        "formula": {"date": {"on_or_before": target_date.isoformat()}},
-                    },
-                    {
-                        "property": props.end_date,
-                        "formula": {"date": {"on_or_after": target_date.isoformat()}},
-                    },
-                ]
-            },
-        }
+        data_source_id=db_config.data_source_id,
+        filter={
+            "and": [
+                {"or": status_filters},
+                {
+                    "property": props.start_date,
+                    "formula": {"date": {"on_or_before": target_date.isoformat()}},
+                },
+                {
+                    "property": props.end_date,
+                    "formula": {"date": {"on_or_after": target_date.isoformat()}},
+                },
+            ]
+        },
     )
 
     assigned_emails = set()
@@ -521,7 +510,7 @@ def alert_no_후속_작업(
     }
 
     results = notion.data_sources.query(
-        **{"data_source_id": data_source_id, "filter": query_filter}
+        data_source_id=data_source_id, filter=query_filter
     )
 
     for result in results.get("results", []):
