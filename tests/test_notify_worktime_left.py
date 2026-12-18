@@ -23,7 +23,8 @@ def test_weekend_vacation_calculation():
     }
 
     # 1월 3일이 금요일인 2025년 1월 테스트
-    result = get_monthly_vacation_breakdown(2025, 1, mock_workevent)
+    daily_map = get_daily_vacation_map(2025, 1, mock_workevent)
+    result = get_monthly_vacation_breakdown(2025, 1, daily_map)
 
     # 금요일 1일 + 월요일 1일 = 2일만 계산되어야 함
     assert result["used_days"] == 2.0, "주말 포함 휴가에서 평일만 계산되어야 함"
@@ -62,7 +63,8 @@ def test_weekday_only_vacation():
         ]
     }
 
-    result = get_monthly_vacation_breakdown(2025, 1, mock_workevent)
+    daily_map = get_daily_vacation_map(2025, 1, mock_workevent)
+    result = get_monthly_vacation_breakdown(2025, 1, daily_map)
     assert result["used_days"] == 3.0, "평일만 휴가 시 정상 계산"
 
 
@@ -99,10 +101,34 @@ def test_weekend_only_vacation():
         ]
     }
 
-    result = get_monthly_vacation_breakdown(2025, 1, mock_workevent)
     daily_map = get_daily_vacation_map(2025, 1, mock_workevent)
+    result = get_monthly_vacation_breakdown(2025, 1, daily_map)
 
     # 평일이 없으므로 휴가 적용 안됨
     assert result["used_days"] == 0.0, "주말만 신청 시 휴가 없음"
     assert daily_map[4] == 0.0, "토요일 휴가 없음"
     assert daily_map[5] == 0.0, "일요일 휴가 없음"
+
+
+def test_overlapping_leave_across_months():
+    workevent = {
+        "results": [
+            {
+                "wk_start_date": "2025-01-31",
+                "wk_end_date": "2025-02-04",
+                "wk_counted_days": 1.5,
+            },
+            {
+                "wk_start_date": "2025-02-03",
+                "wk_end_date": "2025-02-03",
+                "wk_counted_days": 1.0,
+            },
+        ]
+    }
+
+    daily_map = get_daily_vacation_map(2025, 2, workevent)
+    monthly = get_monthly_vacation_breakdown(2025, 2, daily_map)
+
+    assert daily_map[3] == 1.0
+    assert daily_map[4] == 0.5
+    assert sum(monthly.values()) == 1.5

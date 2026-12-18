@@ -110,34 +110,27 @@ def main():
         workevent = get_workevent(
             date=f"{year}-{month:02d}-01", type="month", email=email
         )
-        vac_info = get_monthly_vacation_breakdown(year, month, workevent)
+        daily_vac_map = get_daily_vacation_map(year, month, workevent)
+        vac_info = get_monthly_vacation_breakdown(year, month, daily_vac_map)
         used_vac = vac_info["used_days"]
         today_vac = vac_info["today_days"]
         future_vac = vac_info["future_days"]
         all_vac_days = used_vac + today_vac + future_vac
 
         # (월 요구시간) - (휴가×8h)
-        adjusted_required_time = total_required_worktime - (
-            all_vac_days * REQUIRED_DAILY_MINUTES
+        adjusted_required_time = max(
+            total_required_worktime - all_vac_days * REQUIRED_DAILY_MINUTES, 0
         )
-        if adjusted_required_time < 0:
-            adjusted_required_time = 0
 
         # 남은 근무시간(분)
-        remaining_time = adjusted_required_time - actual_worktime
-        if remaining_time < 0:
-            remaining_time = 0
+        remaining_time = max(adjusted_required_time - actual_worktime, 0)
 
         # partial 휴가 → 남은 영업일
-        daily_vac_map = get_daily_vacation_map(year, month, workevent)
         leftover_business_days = 0.0
         for d in range(today.day, last_day + 1):
             dt = today.replace(day=d)
             if dt.weekday() < 5 and dt.strftime("%Y-%m-%d") not in holidays:
-                vac_fraction = daily_vac_map.get(d, 0.0)
-                if vac_fraction > 1.0:
-                    vac_fraction = 1.0
-                leftover_business_days += 1.0 - vac_fraction
+                leftover_business_days += 1.0 - daily_vac_map[d]
 
         avg_required_hours = 0.0
         if leftover_business_days > 0:
@@ -220,7 +213,9 @@ def insert_horizontal_lines(table_str: str) -> str:
     return "\n".join(new_lines)
 
 
-def get_monthly_vacation_breakdown(year: int, month: int, workevent):
+def get_monthly_vacation_breakdown(
+    year: int, month: int, daily_map: dict[int, float]
+) -> dict[str, float]:
     """
     이달의 휴가(연차·반차 등)
     - used_days (이미 사용)
@@ -228,59 +223,11 @@ def get_monthly_vacation_breakdown(year: int, month: int, workevent):
     - future_days (앞으로)
     """
     today = datetime.now(KST).replace(hour=0, minute=0, second=0, microsecond=0)
-    _, last_day = calendar.monthrange(year, month)
-    first_day_dt = datetime(year, month, 1)
-    last_day_dt = datetime(year, month, last_day)
-
-    day_to_vac_fraction = dict.fromkeys(range(1, last_day + 1), 0.0)
-
-    try:
-        results = workevent.get("results", [])
-        for ev in results:
-            s_str = ev.get("wk_start_date")
-            e_str = ev.get("wk_end_date")
-            counted = float(ev.get("wk_counted_days", 0.0))
-
-            if not s_str or not e_str:
-                continue
-
-            s_dt = datetime.strptime(s_str, "%Y-%m-%d")
-            e_dt = datetime.strptime(e_str, "%Y-%m-%d")
-
-            if e_dt < first_day_dt or s_dt > last_day_dt:
-                continue
-
-            # 평일(월~금)만 계산
-            weekday_count = 0
-            dt_cursor = s_dt
-            while dt_cursor <= e_dt:
-                if dt_cursor.weekday() < 5:
-                    weekday_count += 1
-                dt_cursor += timedelta(days=1)
-
-            if weekday_count <= 0:
-                continue
-
-            per_day_fraction = counted / weekday_count
-            dt_cursor = s_dt
-            while dt_cursor <= e_dt:
-                if first_day_dt <= dt_cursor <= last_day_dt and dt_cursor.weekday() < 5:
-                    d_num = dt_cursor.day
-                    day_to_vac_fraction[d_num] += per_day_fraction
-                    if day_to_vac_fraction[d_num] > 1.0:
-                        day_to_vac_fraction[d_num] = 1.0
-                dt_cursor += timedelta(days=1)
-
-    except Exception as e:
-        print("[ERROR] Parsing vacation info:", e)
-        print("workevent:", workevent)
-
     used_days = 0.0
     today_days = 0.0
     future_days = 0.0
 
-    for d in range(1, last_day + 1):
-        frac = day_to_vac_fraction[d]
+    for d, frac in daily_map.items():
         if frac <= 0:
             continue
 
@@ -299,11 +246,13 @@ def get_monthly_vacation_breakdown(year: int, month: int, workevent):
     }
 
 
-def get_daily_vacation_map(year: int, month: int, workevent):
+def get_daily_vacation_map(year: int, month: int, workevent: dict) -> dict[int, float]:
     """
     일자별 휴가 fraction -> { 1: 0.5, 2:1.0, ...}
     """
     _, last_day = calendar.monthrange(year, month)
+    first_day_dt = datetime(year, month, 1)
+    last_day_dt = datetime(year, month, last_day)
     day_to_vac = dict.fromkeys(range(1, last_day + 1), 0.0)
 
     try:
@@ -318,8 +267,6 @@ def get_daily_vacation_map(year: int, month: int, workevent):
             s_dt = datetime.strptime(s_str, "%Y-%m-%d")
             e_dt = datetime.strptime(e_str, "%Y-%m-%d")
 
-            first_day_dt = datetime(year, month, 1)
-            last_day_dt = datetime(year, month, last_day)
             if e_dt < first_day_dt or s_dt > last_day_dt:
                 continue
 
@@ -339,9 +286,7 @@ def get_daily_vacation_map(year: int, month: int, workevent):
             while dt_cursor <= e_dt:
                 if first_day_dt <= dt_cursor <= last_day_dt and dt_cursor.weekday() < 5:
                     d_day = dt_cursor.day
-                    day_to_vac[d_day] += per_day_fraction
-                    if day_to_vac[d_day] > 1.0:
-                        day_to_vac[d_day] = 1.0
+                    day_to_vac[d_day] = min(day_to_vac[d_day] + per_day_fraction, 1.0)
                 dt_cursor += timedelta(days=1)
 
     except Exception as e:
