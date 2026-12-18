@@ -1,7 +1,7 @@
 """노션 페이지 정규화 테스트"""
 
 import json
-from datetime import timezone
+from datetime import UTC
 
 from service.knowledge.notion import (
     author_of,
@@ -193,7 +193,7 @@ def test_페이지를_item_행으로_바꾼다():
     assert row["url"] == PAGE["url"]
     assert row["title"] == "Sidekiq 큐 지연 대응"
     assert row["author"] == "lch@team-mono.com"
-    assert row["source_updated_at"].astimezone(timezone.utc).hour == 5
+    assert row["source_updated_at"].astimezone(UTC).hour == 5
     assert row["distill_state"] == "pending"
     assert (row["distill_after"] - row["source_updated_at"]).total_seconds() == 900
 

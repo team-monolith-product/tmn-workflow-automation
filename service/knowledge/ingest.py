@@ -11,7 +11,7 @@ Socket Mode 이벤트와 워크스페이스 Export 백필이 같은 함수를 �
 
 import hashlib
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import psycopg
@@ -67,7 +67,7 @@ def _ts_to_datetime(ts: str) -> datetime:
     Returns:
         datetime: UTC 시각
     """
-    return datetime.fromtimestamp(float(ts), tz=timezone.utc)
+    return datetime.fromtimestamp(float(ts), tz=UTC)
 
 
 def _count_reactions(messages: list[dict[str, Any]]) -> int:

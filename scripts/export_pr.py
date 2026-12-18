@@ -25,9 +25,7 @@ g = get_github_client()
 repo = g.get_repo(f"{REPO_OWNER}/{REPO_NAME}")
 
 # 6개월 전 날짜 계산
-six_months_ago = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(
-    days=180
-)
+six_months_ago = datetime.datetime.now(datetime.UTC) - datetime.timedelta(days=180)
 
 # PR 리스트 조회: closed 상태의 PR들을 가져온 후, merged 여부와 생성일로 필터링
 pulls = repo.get_pulls(state="closed", sort="created", direction="desc")
