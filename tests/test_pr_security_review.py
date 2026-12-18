@@ -21,7 +21,7 @@ def response(status=200, **body):
 
 
 @pytest.mark.parametrize(
-    "verdict,executed,reported_head",
+    ("verdict", "executed", "reported_head"),
     [
         ("pass", True, HEAD),
         ("hold", True, HEAD),

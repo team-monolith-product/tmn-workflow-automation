@@ -147,7 +147,7 @@ def test_filters_paging_and_query_injection(revenue_database):
     assert {r["item"] for r in page["rows"]} == {f"item-{i:03d}" for i in range(5)}
     assert dashboard_data(2026, status="planned")["count"] == 1
     assert dashboard_data(2025, search="' OR true --")["count"] == 0
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="지원하지 않는 조회 조건"):
         dashboard_data(dimension="category); DROP TABLE revenue_transactions;--")
     assert len(transactions()) == 106
 

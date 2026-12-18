@@ -19,7 +19,7 @@ from app.common import (
 
 
 @pytest.mark.parametrize(
-    "raw, expected",
+    ("raw", "expected"),
     [
         # 32자리 hex (노션 기본 형식)
         ("12d1cc820da680ba82d1e6d560aaf4c3", "12d1cc820da680ba82d1e6d560aaf4c3"),
@@ -50,7 +50,7 @@ def test_valid_page_id_passes(raw, expected):
     ],
 )
 def test_invalid_page_id_rejected(bad):
-    with pytest.raises(ValueError) as exc_info:
+    with pytest.raises(ValueError, match="유효한 노션 페이지 ID") as exc_info:
         _validate_notion_page_id(bad)
     # 에이전트가 자기수정할 수 있도록 안내 문구를 포함한다
     assert "Slack 유저 ID" in str(exc_info.value)

@@ -88,7 +88,7 @@ def test_nested_file_keeps_caption_and_filename():
 
 
 @pytest.mark.parametrize(
-    "content,title",
+    ("content", "title"),
     [
         ({"caption": [], "name": "계획[최종].pdf"}, r"계획\[최종\].pdf"),
         ({"caption": [_text("파일 설명")]}, "파일 설명"),

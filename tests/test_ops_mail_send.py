@@ -446,7 +446,7 @@ def test_스레드의_지운_파일이나_외부_파일은_첨부_후보에서_�
 
 def test_슬랙_밖_주소의_파일은_내려받지_않는다():
     # When / Then : 슬랙 파일 서버가 아닌 주소면 봇 토큰을 싣고 가지 않는다
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="슬랙 파일이 아닙니다"):
         asyncio.run(
             ops_mail._download(
                 "xoxb-secret",
@@ -488,7 +488,7 @@ def test_원문을_만들다_실패하면_안_나갔다고_남기고_SES_를_부
     slack = FakeSlack()
 
     # When : 원문을 만들다 실패하면
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="bad header"):
         _approve(app, slack, "d6")
 
     # Then : 발송 여부를 모른다고 하지 않고 안 나갔다고 남긴다

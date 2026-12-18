@@ -114,7 +114,7 @@ def test_안내문에_숨긴_탭_이름을_넣지_않는다():
     # 봇이 먼저 알려 주는 셈이다.
     sheet = FakeSheet([FakeTab(0, "명단"), FakeTab(9, "예산(대외비)", hidden=True)])
 
-    with pytest.raises(ValueError) as caught:
+    with pytest.raises(ValueError, match="탭이 없습니다") as caught:
         google_sheets._worksheet(sheet, "없는탭")
 
     assert "명단" in str(caught.value)

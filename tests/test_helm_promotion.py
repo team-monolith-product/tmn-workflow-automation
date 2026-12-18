@@ -162,7 +162,7 @@ def test_older_or_ambiguous_build_does_not_overwrite_deployment(release, previou
 
 
 @pytest.mark.parametrize(
-    "key,value",
+    ("key", "value"),
     [
         ("files", ["../other.yaml"]),
         ("files", [".github/workflows/release.yaml"]),

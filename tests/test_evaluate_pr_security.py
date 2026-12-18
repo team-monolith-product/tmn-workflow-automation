@@ -125,7 +125,7 @@ def test_resize_and_reject_duplicate_ids(monkeypatch, dataset):
     _, _, state = simulate(monkeypatch, dataset, state)
     assert len(state["sensitive"]) == 20
     assert "deleted" not in state["sensitive"]
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="unique case IDs"):
         simulate(monkeypatch, dataset + [dataset[0]], state)
 
 
@@ -234,25 +234,31 @@ def test_pr_uses_pinned_pair(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "body",
+    ("body", "message"),
     [
-        {"errors": [{"message": "denied"}]},
-        {"data": {"nodes": [None]}},
-        {"data": {"nodes": [{"id": "PR_other"}]}},
-        {
-            "data": {
-                "nodes": [
-                    {"id": "PR_first", "repository": {"nameWithOwner": "outside/repo"}}
-                ]
-            }
-        },
+        ({"errors": [{"message": "denied"}]}, "could not resolve"),
+        ({"data": {"nodes": [None]}}, "Missing pull request"),
+        ({"data": {"nodes": [{"id": "PR_other"}]}}, "Missing pull request"),
+        (
+            {
+                "data": {
+                    "nodes": [
+                        {
+                            "id": "PR_first",
+                            "repository": {"nameWithOwner": "outside/repo"},
+                        }
+                    ]
+                }
+            },
+            "Unexpected pull request owner",
+        ),
     ],
 )
-def test_unresolved_pr_stops_before_evaluation(monkeypatch, body):
+def test_unresolved_pr_stops_before_evaluation(monkeypatch, body, message):
     response = Mock()
     response.json.return_value = body
     monkeypatch.setattr(evaluation.requests, "post", Mock(return_value=response))
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=message):
         evaluation.resolve_pull_requests([{"pr_id": "PR_first"}], "token")
 
 
