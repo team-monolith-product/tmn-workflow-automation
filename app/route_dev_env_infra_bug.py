@@ -281,39 +281,3 @@ def update_bug_count(redis_client: redis.Redis, assignee_email: str) -> None:
     redis_client.set(key, json.dumps(assignment_times))
 
     redis_client.expire(key, 4 * ASSIGNMENT_COUNT_SECONDS)
-
-
-if __name__ == "__main__":
-    # 테스트
-    import dotenv
-    import asyncio
-
-    dotenv.load_dotenv()
-
-    async def main():
-        slack_client = AsyncWebClient(token=os.environ.get("SLACK_BOT_TOKEN"))
-        # Redis 연결 설정
-        redis_client = redis.Redis(
-            host=os.environ.get("REDIS_HOST", "localhost"),
-            password=os.environ.get("REDIS_PASSWORD", ""),
-            decode_responses=True,
-        )
-        message_text = "버그 신고 내용입니다."
-        team, priority = extract_team_and_priority_from_report_text(message_text)
-        working_emails = get_working_emails()
-        email_to_user_id = await get_email_to_user_id_async(slack_client)
-        team_to_emails = await get_team_to_emails(slack_client, email_to_user_id)
-        all_emails = list(
-            set([email for emails in team_to_emails.values() for email in emails])
-        )
-        email_to_bug_count = get_email_to_bug_count(redis_client, all_emails)
-        assignee_email = select_assignee_email(
-            team, priority, working_emails, team_to_emails, email_to_bug_count
-        )
-        print(f"team, priority: {team}, {priority}")
-        print(f"working_emails: {working_emails}")
-        print(f"team_to_emails: {team_to_emails}")
-        print(f"email_to_bug_count: {email_to_bug_count}")
-        print(f"assignee_email: {assignee_email}")
-
-    asyncio.run(main())
