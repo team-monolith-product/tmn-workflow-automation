@@ -25,7 +25,6 @@ from openai import AsyncOpenAI
 from service.llm import DEFAULT_MODEL
 from .common import slack_users_list, notion_page_to_markdown
 from .event_dedup import is_duplicate_event
-from .tool_status_handler import ToolStatusHandler
 
 KST = ZoneInfo("Asia/Seoul")
 

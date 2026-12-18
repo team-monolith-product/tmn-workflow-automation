@@ -6,7 +6,6 @@ import asyncio
 import os
 import time
 import boto3
-from botocore.exceptions import ClientError
 
 
 def get_athena_client():

@@ -8,7 +8,7 @@ import re
 import unicodedata
 from datetime import datetime
 from zoneinfo import ZoneInfo
-from typing import Annotated, Literal
+from typing import Annotated
 from pydantic import AfterValidator, BaseModel, Field, create_model
 from requests.exceptions import ConnectionError, Timeout
 
@@ -21,7 +21,6 @@ from notion_client import APIResponseError, Client as NotionClient
 from langchain_core.tools import tool
 from langchain_community.document_loaders import WebBaseLoader
 from langchain_community.tools import TavilySearchResults
-from slack_sdk.web.async_client import AsyncWebClient
 from md2notionpage.core import parse_md
 
 from service.slack import is_slack_hosted_file, slack_users_list

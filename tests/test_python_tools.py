@@ -3,7 +3,7 @@
 """
 
 import pytest
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 from app.tools.python_tools import get_execute_python_tool
 
 
