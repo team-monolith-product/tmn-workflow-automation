@@ -57,9 +57,9 @@ from service.hackathon_inquiry import (
     USER_NAMES,
     Submission,
     apply_continuations,
-    form_text,
     customer_type,
     estimate_draft,
+    form_text,
     format_phone,
     format_summary,
     is_business_hours,
@@ -75,6 +75,7 @@ from service.hackathon_inquiry import (
 )
 from service.hackathon_leads import build_morning_report
 from service.llm import DEFAULT_MODEL
+
 from .common import notion
 
 # 이 시각 이전 제출은 사람이 이미 처리했다. 배포 직후 지난 글에 일제히 답하지 않도록.

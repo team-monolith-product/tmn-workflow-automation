@@ -4,12 +4,12 @@
 
 import asyncio
 import json
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from slack_bolt.async_app import AsyncApp
 from slack_bolt.authorization import AuthorizeResult
 from slack_bolt.request.async_request import AsyncBoltRequest
-from unittest.mock import AsyncMock, patch
 
 from app import general
 

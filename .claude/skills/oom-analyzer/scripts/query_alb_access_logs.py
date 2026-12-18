@@ -3,12 +3,13 @@
 Query ALB Access Logs from Athena to find payload sizes for suspicious requests
 """
 
-import boto3
+import argparse
 import json
 import sys
 import time
-import argparse
 from datetime import datetime, timedelta
+
+import boto3
 
 # Configuration
 ATHENA_DATABASE = "default"

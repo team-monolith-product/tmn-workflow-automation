@@ -11,7 +11,21 @@ from cachetools import TTLCache
 from slack_bolt.context.respond.async_respond import AsyncRespond
 from slack_sdk.web.async_client import AsyncWebClient
 
+from service.config import Squad, load_config
+from service.slack_task_list import find_channel_task_list
+
 from . import analyze_oom, route_bug, route_dev_env_infra_bug
+from .common import (
+    answer,
+    get_create_notion_follow_up_task_tool,
+    get_create_notion_task_tool,
+    get_notion_page_tool,
+    get_update_notion_task_deadline_tool,
+    get_update_notion_task_status_tool,
+    get_web_page_from_url,
+    search_tool,
+)
+from .event_dedup import is_duplicate_event
 from .hackathon_inquiry import get_hackathon_tools
 from .knowledge import get_knowledge_channel_tools, get_knowledge_query_tools
 from .ops_mail import get_ops_mail_tools
@@ -25,19 +39,6 @@ from .tools.redash_tools import (
     read_redash_dashboard,
     read_redash_query,
 )
-from .event_dedup import is_duplicate_event
-from .common import (
-    answer,
-    search_tool,
-    get_web_page_from_url,
-    get_create_notion_task_tool,
-    get_update_notion_task_deadline_tool,
-    get_update_notion_task_status_tool,
-    get_create_notion_follow_up_task_tool,
-    get_notion_page_tool,
-)
-from service.config import load_config, Squad
-from service.slack_task_list import find_channel_task_list
 
 # 상수들
 # Notion API 2025-09-03 버전부터 data_source_id를 직접 사용

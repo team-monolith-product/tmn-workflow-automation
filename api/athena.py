@@ -5,6 +5,7 @@ AWS Athena API 래퍼 함수들
 import asyncio
 import os
 import time
+
 import boto3
 
 

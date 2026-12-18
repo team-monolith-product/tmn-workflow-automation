@@ -22,15 +22,15 @@ from slack_sdk.web.async_client import AsyncWebClient
 
 from service.db import connect
 from service.knowledge.ingest import build_thread_row, upsert_item
-from service.knowledge.register import (
-    disable_source,
-    upsert_source,
-    validate_public_channel,
-)
 from service.knowledge.query import (
     DEFAULT_CHAR_LIMIT,
     QUERY_TOOL_DESCRIPTION,
     run_query,
+)
+from service.knowledge.register import (
+    disable_source,
+    upsert_source,
+    validate_public_channel,
 )
 from service.slack import slack_users_list
 

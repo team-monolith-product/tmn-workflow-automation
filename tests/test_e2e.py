@@ -1,5 +1,6 @@
+from unittest.mock import AsyncMock, patch
+
 import pytest
-from unittest.mock import patch, AsyncMock
 
 
 class TestDataAnalysisTools:
@@ -61,8 +62,8 @@ class TestDataAnalysisTools:
         }
 
         # 4. Tools 임포트 및 실행
-        from app.tools.redash_tools import list_redash_dashboards, read_redash_dashboard
         from app.tools.athena_tools import get_execute_athena_query_tool
+        from app.tools.redash_tools import list_redash_dashboards, read_redash_dashboard
 
         # 5. Tool 체인 실행
         # Step 1: 대시보드 목록 조회

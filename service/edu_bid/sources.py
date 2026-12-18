@@ -12,7 +12,8 @@ from pathlib import Path
 import requests
 import sentry_sdk
 
-from api.g2b import get_bid_pblanc_list, get_pre_spec_list, KIND_LABELS
+from api.g2b import KIND_LABELS, get_bid_pblanc_list, get_pre_spec_list
+
 from .schemas import Announcement
 from .stages import to_announcement, to_announcement_prespec
 

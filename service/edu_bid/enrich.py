@@ -6,8 +6,8 @@ PDF는 PyMuPDF(fitz), HWP/HWPX는 gethwp 로 추출하고, HWP 레코드 태그�
 """
 
 import re
-import zipfile
 import tempfile
+import zipfile
 from pathlib import Path
 
 import requests

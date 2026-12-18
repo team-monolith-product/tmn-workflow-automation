@@ -5,11 +5,11 @@
 import io
 import re
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from email import message_from_bytes, policy
 from email.generator import BytesGenerator
 from email.header import decode_header, make_header
 from email.message import EmailMessage
-from datetime import datetime, timezone
 from email.utils import formatdate, make_msgid, parsedate_to_datetime
 
 from bs4 import BeautifulSoup

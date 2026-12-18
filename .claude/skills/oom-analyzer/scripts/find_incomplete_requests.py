@@ -4,12 +4,13 @@ Find incomplete requests in Rails logs
 Fetches logs from CloudWatch and analyzes incomplete requests before OOM
 """
 
+import argparse
 import json
 import re
 import sys
-import argparse
 from collections import defaultdict
 from datetime import datetime, timedelta
+
 import boto3
 
 

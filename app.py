@@ -9,21 +9,21 @@ import sentry_sdk
 from aiohttp import ClientConnectionResetError
 from dotenv import load_dotenv
 from slack_bolt.async_app import AsyncApp
-from app.socket_mode_handler import AsyncImmediateAckSocketModeHandler
 
-from app.general import get_draft_revise, register_general_handlers
-from app.knowledge import register_knowledge_middleware
 from app.contents import register_contents_handlers
+from app.general import get_draft_revise, register_general_handlers
 from app.hackathon_inquiry import (
     poll_new_inquiries,
     remind_unconfirmed,
     sync_consult_comments,
 )
 from app.justin import register_justin_handlers
+from app.knowledge import register_knowledge_middleware
 from app.ops_mail import register_ops_mail_handlers
 from app.sms import register_sms_handlers
-from service.db import get_dsn
+from app.socket_mode_handler import AsyncImmediateAckSocketModeHandler
 from scheduler import start_scheduler
+from service.db import get_dsn
 
 # 환경 변수 로드
 load_dotenv()

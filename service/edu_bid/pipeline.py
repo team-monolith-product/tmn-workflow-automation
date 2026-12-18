@@ -11,8 +11,8 @@ S4 정독 재평가. 트랙마다 다른 전략·점수정책·채널이 여기�
 
 from collections import Counter
 
-from . import sources, stages, evaluate, enrich
-from .schemas import Announcement, GateResult, Decision, REPORTABLE_LABELS
+from . import enrich, evaluate, sources, stages
+from .schemas import REPORTABLE_LABELS, Announcement, Decision, GateResult
 
 # 게이트 통과(또는 near_miss) 후보 — 트랙으로 분기되기 전 공유 단위.
 GatedCandidate = tuple[Announcement, list[str], GateResult]

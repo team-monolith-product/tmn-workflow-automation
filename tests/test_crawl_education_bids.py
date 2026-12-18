@@ -6,9 +6,9 @@
 
 import requests
 
-from service.edu_bid import stages, evaluate
+from service.edu_bid import evaluate, stages
 from service.edu_bid.knowledge import load_knowledge, load_shared_knowledge
-from service.edu_bid.schemas import Announcement, GateResult, Axes, EvalOut, BatchEval
+from service.edu_bid.schemas import Announcement, Axes, BatchEval, EvalOut, GateResult
 
 
 def _ann(**over) -> Announcement:
@@ -537,7 +537,7 @@ def test_prepare_excludes_off_scope_work_type_without_keyword(monkeypatch):
 
 
 def test_run_track_filters_by_work_type(monkeypatch):
-    from service.edu_bid import pipeline, evaluate
+    from service.edu_bid import evaluate, pipeline
     from service.edu_bid.schemas import GateResult
 
     # LLM 평가는 모킹 — run_track 의 사업유형 분기만 검증한다.

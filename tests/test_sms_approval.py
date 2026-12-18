@@ -5,14 +5,11 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from service.sms import history
-from service.sms import send as sms_send
-from service.sms import transport
-
-from app import sms
-from app import draft_revise
+from app import draft_revise, sms
 from app.tools import python_tools
 from app.tools.python_tools import get_execute_python_tool
+from service.sms import history, transport
+from service.sms import send as sms_send
 
 ROWS = [
     {"to": "010-1111-1111", "name": "가"},

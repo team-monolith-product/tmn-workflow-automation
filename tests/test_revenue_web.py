@@ -1,9 +1,9 @@
+from decimal import Decimal
 from unittest.mock import AsyncMock, patch
 from urllib.parse import parse_qs, urlparse
 
 import pytest
 from fastapi import FastAPI
-from decimal import Decimal
 from starlette.testclient import TestClient
 
 from app.revenue import web

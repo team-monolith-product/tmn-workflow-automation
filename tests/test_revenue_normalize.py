@@ -2,14 +2,14 @@ from datetime import date
 from decimal import Decimal
 
 import pytest
+
 from revenue_fixture import (
     TABS,
     normalized_rows,
     sheet_response,
 )
-
-from service.revenue.normalize import SPREADSHEET_ID, fetch_rows, number
 from service.revenue.enrich import customer_key, enrich_rows
+from service.revenue.normalize import SPREADSHEET_ID, fetch_rows, number
 
 
 def test_numeric_preserves_decimals_and_negative_amounts():
