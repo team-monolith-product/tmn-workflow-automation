@@ -333,7 +333,7 @@ async def test_노션_등록이_실패해도_담당자를_멘션하고_오류는
 ):
     # Given : 노션 통합이 리드 DB 에 접근하지 못하면
     def fail(s, ts, source):
-        raise RequestTimeoutError()
+        raise RequestTimeoutError
 
     monkeypatch.setattr(app_inquiry, "_create_lead", fail)
     form = _form_message()

@@ -264,6 +264,7 @@ def prompt(github_gate, monkeypatch):
             row = dict(head_sha=params[2], base_ref=params[3], check_id=params[5])
         elif "pr_security_job" in statement:
             pytest.fail("A check update must not queue a security review")
+        return None
 
     db.execute.side_effect = execute
     monkeypatch.setattr(pr_security, "connect", lambda: nullcontext(db))

@@ -482,7 +482,7 @@ def test_원문을_만들다_실패하면_안_나갔다고_남기고_SES_를_부
         raise ValueError("bad header")
 
     monkeypatch.setattr(ops_mail, "_build", build)
-    monkeypatch.setattr(ops_mail, "send_mime", lambda raw: called.append(raw))
+    monkeypatch.setattr(ops_mail, "send_mime", called.append)
     app = _FakeApp()
     ops_mail.register_ops_mail_handlers(app)
     ops_mail._DRAFTS["d6"] = _new_mail(["a@school.kr", "b@school.kr"])
@@ -499,7 +499,7 @@ def test_원문을_만들다_실패하면_안_나갔다고_남기고_SES_를_부
 
 def test_버튼을_못_걷으면_초안을_되돌려_다시_누를_수_있게_한다(monkeypatch):
     sent = []
-    monkeypatch.setattr(ops_mail, "send_mime", lambda raw: sent.append(raw))
+    monkeypatch.setattr(ops_mail, "send_mime", sent.append)
     app = _FakeApp()
     ops_mail.register_ops_mail_handlers(app)
     ops_mail._DRAFTS["d7"] = _new_mail(["a@school.kr"])

@@ -114,8 +114,9 @@ def normalize_rows(
     warnings = []
     rows = []
     for (tab, year), value_range in zip(tabs.items(), values[:-1], strict=True):
-        for row_number, cells in enumerate(value_range.get("values", [])[1:], start=2):
-            cells = (cells + [""] * 11)[:11]
+        for row_number, raw_cells in enumerate(
+            value_range.get("values", [])[1:], start=2
+        ):
             (
                 date_value,
                 customer,
@@ -128,7 +129,7 @@ def normalize_rows(
                 category,
                 detail,
                 note,
-            ) = cells
+            ) = (raw_cells + [""] * 11)[:11]
             if not any(clean(value) for value in (date_value, customer, item)):
                 if all(number(value) in (None, 0) for value in (amount, tax, total)):
                     continue

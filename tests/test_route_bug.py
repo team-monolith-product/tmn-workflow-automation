@@ -83,7 +83,7 @@ class TestSelectCandidateEmails:
         )
 
         assert candidate_emails == ["peko@team-mono.com"]
-        assert "코들 담당 be팀 영역." == reason
+        assert reason == "코들 담당 be팀 영역."
 
     def test_excludes_product_member_without_team(self):
         """제품팀이라도 직군 그룹에 없는 인원은 후보가 아니다"""

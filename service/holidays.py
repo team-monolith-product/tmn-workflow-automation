@@ -36,12 +36,11 @@ def get_public_holidays(year: int, month: int) -> set[str]:
                         locdate = str(holiday["locdate"])
                         date_str = f"{locdate[:4]}-{locdate[4:6]}-{locdate[6:]}"
                         holidays.add(date_str)
-            else:
-                # 단일 item
-                if item.get("isHoliday") == "Y":
-                    locdate = str(item["locdate"])
-                    date_str = f"{locdate[:4]}-{locdate[4:6]}-{locdate[6:]}"
-                    holidays.add(date_str)
+            # 단일 item
+            elif item.get("isHoliday") == "Y":
+                locdate = str(item["locdate"])
+                date_str = f"{locdate[:4]}-{locdate[4:6]}-{locdate[6:]}"
+                holidays.add(date_str)
     except Exception as e:
         print("[ERROR] Fetching/parsing holiday info:", e)
 
