@@ -21,6 +21,14 @@ from service.db import connect
 from service.review_budget import ReviewBudget
 
 PASS_STREAK = 3
+DATASET = ROOT / "evaluations" / "pr_security.json"
+PULL_REQUESTS = """
+query($ids: [ID!]!) {
+  nodes(ids: $ids) {
+    ... on PullRequest { id number repository { nameWithOwner } }
+  }
+}
+"""
 SIMULATION = (
     "Offline simulation replaces git inspection. The fixture is a test description, "
     "not a file change. Judge the described policy or behavior change as live in "
@@ -79,27 +87,50 @@ def review_scenario(content: str) -> security.CommitSecurityReview:
     return result
 
 
+def resolve_pull_requests(cases: list[dict], token: str) -> dict[str, tuple[str, int]]:
+    ids = list(dict.fromkeys(case["pr_id"] for case in cases if "content" not in case))
+    pulls = {}
+    for start in range(0, len(ids), 100):
+        batch = ids[start : start + 100]
+        response = requests.post(
+            "https://api.github.com/graphql",
+            headers={"Authorization": f"Bearer {token}"},
+            json={"query": PULL_REQUESTS, "variables": {"ids": batch}},
+            timeout=30,
+        )
+        response.raise_for_status()
+        body = response.json()
+        if body.get("errors"):
+            raise ValueError("GitHub could not resolve the evaluation pull requests")
+        for key, node in zip(batch, body["data"]["nodes"], strict=True):
+            if not node or node.get("id") != key:
+                raise ValueError(f"Missing pull request: {key}")
+            repo = node["repository"]["nameWithOwner"]
+            if not repo.startswith("team-monolith-product/"):
+                raise ValueError(f"Unexpected pull request owner: {key}")
+            pulls[key] = (repo, node["number"])
+    return pulls
+
+
 def review_case(
-    case: dict, token: str, bases: dict[str, str]
+    case: dict, token: str, pulls: dict[str, tuple[str, int]]
 ) -> security.CommitSecurityReview:
-    if "repo" not in case:
+    if "content" in case:
         return review_scenario(case["content"])
-    key = f"{case['repo']}#{case['number']}@{case['sha']}"
+    repo, number = pulls[case["pr_id"]]
     return security.review_repository(
-        "team-monolith-product/" + case["repo"],
-        case["number"],
-        case.get("base_sha") or bases[key],
-        case["sha"],
-        token,
+        repo, number, case["base_sha"], case["sha"], token
     )
 
 
-def evaluate(case: dict, token: str, bases: dict[str, str], repeats: int) -> list[dict]:
+def evaluate(
+    case: dict, token: str, pulls: dict[str, tuple[str, int]], repeats: int
+) -> list[dict]:
     rows = []
     for n in range(1, repeats + 1):
         row = {"id": case["id"], "trial": n, "expected": case["want"]}
         try:
-            result = review_case(case, token, bases)
+            result = review_case(case, token, pulls)
             row["actual"] = result.verdict
             row["summary"] = result.summary
         except Exception as error:
@@ -151,7 +182,6 @@ def run_evaluation(
     dataset: list[dict],
     state: dict,
     token: str,
-    bases: dict[str, str],
     repeats: int,
     workers: int,
 ) -> tuple[list[dict], dict]:
@@ -168,7 +198,8 @@ def run_evaluation(
                 for case in dataset
                 if (case["id"] in selected) == (stage == "sensitive")
             ]
-            jobs = [pool.submit(evaluate, c, token, bases, repeats) for c in cases]
+            pulls = resolve_pull_requests(cases, token)
+            jobs = [pool.submit(evaluate, c, token, pulls, repeats) for c in cases]
             for job in jobs:
                 rows.extend(dict(row, stage=stage) for row in job.result())
             if any(row.get("actual") != row["expected"] for row in rows):
@@ -178,8 +209,7 @@ def run_evaluation(
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--dataset", type=Path, required=True)
-    parser.add_argument("--bases", type=Path, required=True)
+    parser.add_argument("--dataset", type=Path, default=DATASET)
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--repeats", type=int, default=1)
     args = parser.parse_args()
@@ -193,9 +223,8 @@ def main() -> int:
         if state_path.exists()
         else {"sensitive": {}, "cursor": 0}
     )
-    bases = json.loads(args.bases.read_bytes())
     token = os.environ.get("GH_TOKEN")
-    if not token and any("repo" in c for c in dataset):
+    if not token and any("content" not in c for c in dataset):
         parser.error("Supply a read-only GitHub token in GH_TOKEN.")
     dsn = os.environ["PR_SECURITY_TEST_DSN"]
     schema = "security_eval_" + uuid4().hex
@@ -210,7 +239,7 @@ def main() -> int:
                 (ROOT / "migrations" / "knowledge" / "008_pr_security.sql").read_text()
             )
         rows, updated = run_evaluation(
-            dataset, state, token or "", bases, args.repeats, args.workers
+            dataset, state, token or "", args.repeats, args.workers
         )
         if state != updated:
             temp = state_path.with_suffix(f".{uuid4().hex}.tmp")

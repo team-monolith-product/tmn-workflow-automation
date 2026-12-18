@@ -20,7 +20,7 @@ def dataset():
 def simulate(monkeypatch, dataset, state, overrides=None, repeats=1):
     calls = []
 
-    def review(case, token, bases):
+    def review(case, token, pulls):
         key = case["id"]
         calls.append(key)
         result = (overrides or {}).get(key, case["want"])
@@ -31,7 +31,7 @@ def simulate(monkeypatch, dataset, state, overrides=None, repeats=1):
         return SimpleNamespace(verdict=result, summary="검사")
 
     monkeypatch.setattr(evaluation, "review_case", review)
-    rows, updated = evaluation.run_evaluation(dataset, state, "", {}, repeats, 1)
+    rows, updated = evaluation.run_evaluation(dataset, state, "", repeats, 1)
     return calls, rows, updated
 
 
@@ -127,22 +127,96 @@ def test_scenario_uses_same_policy_without_label_or_git_token(monkeypatch):
     )
 
 
+def test_bundled_cases():
+    path = evaluation.DATASET
+    cases = json.loads(path.read_bytes())
+    state = json.loads(path.with_name("pr_security_sensitive.json").read_bytes())
+    ids = {case["id"] for case in cases}
+    assert len(ids) == len(cases)
+    assert set(state["sensitive"]) <= ids
+    for case in cases:
+        fields = {"id", "area", "phase", "want"}
+        assert case["want"] in ("pass", "hold")
+        if "content" in case:
+            assert set(case) == fields | {"content"}
+            assert case["content"].strip()
+        else:
+            assert set(case) == fields | {"pr_id", "base_sha", "sha"}
+            assert case["pr_id"].startswith("PR_")
+            assert case["id"] == case["sha"][:12]
+            for key in ("base_sha", "sha"):
+                assert len(bytes.fromhex(case[key])) == 20
+
+
 def test_pr_uses_pinned_pair(monkeypatch):
     head = "b" * 40
-    repo = Mock(return_value=SimpleNamespace(verdict="pass", summary="검사"))
+    repo = Mock(return_value=SimpleNamespace(verdict="hold", summary="검사"))
     monkeypatch.setattr(evaluation.security, "review_repository", repo)
     case = {
-        "id": "example",
-        "repo": "example",
-        "number": 1,
+        "id": head[:12],
+        "pr_id": "PR_first",
+        "base_sha": "a" * 40,
         "sha": head,
         "want": "pass",
     }
-    (row,) = evaluation.evaluate(case, "token", {"example#1@" + head: "a" * 40}, 1)
-    assert row["actual"] == "pass"
+    response = Mock()
+    response.json.return_value = {
+        "data": {
+            "nodes": [
+                {
+                    "id": case["pr_id"],
+                    "number": 1,
+                    "repository": {"nameWithOwner": "team-monolith-product/example"},
+                }
+            ]
+        }
+    }
+    post = Mock(return_value=response)
+    monkeypatch.setattr(evaluation.requests, "post", post)
+    cases = [case, dict(case, id="remaining", pr_id="PR_remaining")]
+    state = {"sensitive": {case["id"]: 0}, "cursor": 0}
+    rows, _ = evaluation.run_evaluation(cases, state, "token", 1, 1)
+    assert rows[0]["actual"] == "hold"
+    post.assert_called_once()
+    assert post.call_args.kwargs["json"]["variables"] == {"ids": ["PR_first"]}
     repo.assert_called_once_with(
         "team-monolith-product/example", 1, "a" * 40, head, "token"
     )
+    post.reset_mock()
+    other = dict(case, id="c" * 12, sha="c" * 40)
+    rows, _ = evaluation.run_evaluation(
+        [case, other],
+        {"sensitive": {head[:12]: 0, other["id"]: 0}, "cursor": 0},
+        "token",
+        1,
+        1,
+    )
+    assert [row["id"] for row in rows] == [case["id"], other["id"]]
+    post.assert_called_once()
+    assert post.call_args.kwargs["json"]["variables"] == {"ids": ["PR_first"]}
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"errors": [{"message": "denied"}]},
+        {"data": {"nodes": [None]}},
+        {"data": {"nodes": [{"id": "PR_other"}]}},
+        {
+            "data": {
+                "nodes": [
+                    {"id": "PR_first", "repository": {"nameWithOwner": "outside/repo"}}
+                ]
+            }
+        },
+    ],
+)
+def test_unresolved_pr_stops_before_evaluation(monkeypatch, body):
+    response = Mock()
+    response.json.return_value = body
+    monkeypatch.setattr(evaluation.requests, "post", Mock(return_value=response))
+    with pytest.raises(ValueError):
+        evaluation.resolve_pull_requests([{"pr_id": "PR_first"}], "token")
 
 
 def test_main_saves_sensitive_set_and_counts_scenario_cost(
@@ -155,14 +229,12 @@ def test_main_saves_sensitive_set_and_counts_scenario_cost(
     path = tmp_path / "corpus.json"
     cases = dataset[:10]
     path.write_text(json.dumps(cases))
-    bases = tmp_path / "bases.json"
-    bases.write_text("{}")
     state = tmp_path / "corpus_sensitive.json"
     state.write_text(json.dumps({"sensitive": {"0": 0, "1": 0}, "cursor": 0}))
     monkeypatch.setattr(
         evaluation.sys,
         "argv",
-        ["evaluate", "--dataset", str(path), "--bases", str(bases)],
+        ["evaluate", "--dataset", str(path)],
     )
 
     def respond(*args, **kwargs):
