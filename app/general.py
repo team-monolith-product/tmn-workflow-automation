@@ -3,7 +3,6 @@
 """
 
 import asyncio
-from datetime import datetime, timedelta
 import importlib
 import traceback
 
@@ -28,7 +27,6 @@ from .tools.redash_tools import (
 )
 from .event_dedup import is_duplicate_event
 from .common import (
-    KST,
     answer,
     search_tool,
     get_web_page_from_url,

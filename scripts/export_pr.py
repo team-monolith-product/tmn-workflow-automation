@@ -5,11 +5,10 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 import os
 import datetime
-import subprocess
 from dotenv import load_dotenv
 from github.PullRequest import PullRequest
 from markdown import markdown
-from weasyprint import HTML, CSS
+from weasyprint import HTML
 
 from service.github import get_github_client
 

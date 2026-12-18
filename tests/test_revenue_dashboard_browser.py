@@ -11,10 +11,11 @@ from app.revenue import web
 from revenue_fixture import normalized_rows
 from scripts.sync_revenue_ledger import replace_rows
 from service.db import connect
-from test_revenue_db import database
 
 
-def test_original_dashboard_interactions_with_database_paging(database, monkeypatch):
+def test_original_dashboard_interactions_with_database_paging(
+    revenue_database, monkeypatch
+):
     playwright = pytest.importorskip("playwright.sync_api")
     rows, _ = normalized_rows()
     with connect() as conn:

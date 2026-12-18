@@ -1,12 +1,7 @@
-import os
 from unittest.mock import Mock
 from decimal import Decimal
-from pathlib import Path
-from uuid import uuid4
 
 import psycopg
-from psycopg import sql
-from psycopg.conninfo import make_conninfo
 import pytest
 from revenue_fixture import normalized_rows
 
@@ -16,36 +11,6 @@ from service.knowledge.query import run_query
 from service.revenue.query import dashboard_data
 
 
-@pytest.fixture
-def database(monkeypatch):
-    dsn = os.environ.get("REVENUE_TEST_DATABASE_URL")
-    if not dsn:
-        pytest.skip("REVENUE_TEST_DATABASE_URL이 필요합니다")
-    schema = "revenue_test_" + uuid4().hex
-    with psycopg.connect(dsn, autocommit=True) as admin:
-        admin.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
-        test_dsn = make_conninfo(dsn, options=f"-c search_path={schema}")
-        monkeypatch.setenv("KNOWLEDGE_DATABASE_URL", test_dsn)
-        try:
-            with connect() as conn:
-                conn.execute(
-                    (
-                        Path(__file__).resolve().parents[1]
-                        / "migrations/knowledge/006_revenue_transactions.sql"
-                    ).read_text()
-                )
-                conn.execute(
-                    "CREATE TABLE query_log (actor text, tool text, query text, filters jsonb, latency_ms int)"
-                )
-                rows, _ = normalized_rows()
-                batch.replace_rows(conn, rows)
-            yield test_dsn
-        finally:
-            admin.execute(
-                sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema))
-            )
-
-
 def transactions():
     with connect(read_only=True) as conn:
         return fetch_all(
@@ -53,7 +18,7 @@ def transactions():
         )
 
 
-def test_replace_is_idempotent_and_reflects_deletions(database):
+def test_replace_is_idempotent_and_reflects_deletions(revenue_database):
     rows, _ = normalized_rows()
     with connect() as conn:
         batch.replace_rows(conn, rows)
@@ -68,7 +33,9 @@ def test_replace_is_idempotent_and_reflects_deletions(database):
     }
 
 
-def test_failed_insert_rolls_back_delete_and_retains_previous_snapshot(database):
+def test_failed_insert_rolls_back_delete_and_retains_previous_snapshot(
+    revenue_database,
+):
     before = transactions()
     rows, _ = normalized_rows()
     rows[-1]["status"] = "invalid"
@@ -78,7 +45,7 @@ def test_failed_insert_rolls_back_delete_and_retains_previous_snapshot(database)
     assert transactions() == before
 
 
-def test_readers_keep_old_snapshot_until_commit(database):
+def test_readers_keep_old_snapshot_until_commit(revenue_database):
     rows, _ = normalized_rows()
     with connect() as conn:
         batch.replace_rows(conn, rows[:1])
@@ -86,7 +53,7 @@ def test_readers_keep_old_snapshot_until_commit(database):
     assert len(transactions()) == 1
 
 
-def test_batch_crm_failure_leaves_database_unchanged(database, monkeypatch):
+def test_batch_crm_failure_leaves_database_unchanged(revenue_database, monkeypatch):
     before = transactions()
     notify = Mock()
     monkeypatch.setattr(batch, "notify", notify)
@@ -102,7 +69,9 @@ def test_batch_crm_failure_leaves_database_unchanged(database, monkeypatch):
     assert "RuntimeError: CRM unavailable" in notify.call_args.args[0]
 
 
-def test_batch_success_replaces_rows_and_dry_run_does_not(database, monkeypatch):
+def test_batch_success_replaces_rows_and_dry_run_does_not(
+    revenue_database, monkeypatch
+):
     rows, _ = normalized_rows()
     notify = Mock()
     monkeypatch.setattr(batch, "notify", notify)
@@ -121,7 +90,7 @@ def test_batch_success_replaces_rows_and_dry_run_does_not(database, monkeypatch)
     )
 
 
-def test_dashboard_and_query_knowledge_share_amount_and_year_basis(database):
+def test_dashboard_and_query_knowledge_share_amount_and_year_basis(revenue_database):
     data = dashboard_data(2025)
     assert data["totals"]["issued"] == 2000000
     assert data["monthly"] == [
@@ -145,7 +114,7 @@ def test_dashboard_and_query_knowledge_share_amount_and_year_basis(database):
 
 
 def test_crm_arrays_and_program_amounts_are_preserved_without_multiplying_total(
-    database,
+    revenue_database,
 ):
     rows, _ = normalized_rows()
     rows[2].update(
@@ -165,7 +134,7 @@ def test_crm_arrays_and_program_amounts_are_preserved_without_multiplying_total(
     assert data["rows"][0]["program_budget"] == Decimal("10000000.25")
 
 
-def test_filters_paging_and_query_injection(database):
+def test_filters_paging_and_query_injection(revenue_database):
     rows, _ = normalized_rows()
     with connect() as conn:
         batch.replace_rows(
@@ -183,7 +152,7 @@ def test_filters_paging_and_query_injection(database):
     assert len(transactions()) == 106
 
 
-def test_empty_database_renders_zero_totals(database):
+def test_empty_database_renders_zero_totals(revenue_database):
     with connect() as conn:
         conn.execute("DELETE FROM revenue_transactions")
     data = dashboard_data()
@@ -191,7 +160,7 @@ def test_empty_database_renders_zero_totals(database):
     assert data["rows"] == [] and data["totals"]["issued"] == 0
 
 
-def test_charts_cover_all_rows_and_years_independently_of_detail_page(database):
+def test_charts_cover_all_rows_and_years_independently_of_detail_page(revenue_database):
     rows, _ = normalized_rows()
     issued = [
         dict(
@@ -227,7 +196,9 @@ def test_charts_cover_all_rows_and_years_independently_of_detail_page(database):
     }
 
 
-def test_chart_bins_and_drill_filters_keep_negative_zero_and_precise_amounts(database):
+def test_chart_bins_and_drill_filters_keep_negative_zero_and_precise_amounts(
+    revenue_database,
+):
     rows, _ = normalized_rows()
     amounts = [
         Decimal("-0.123456789"),

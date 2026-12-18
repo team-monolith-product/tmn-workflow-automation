@@ -7,8 +7,6 @@ import yaml
 
 from service.config import (
     AppConfig,
-    NotionDBConfig,
-    Squad,
     load_config,
 )
 

@@ -16,7 +16,6 @@ import os
 import json
 import argparse
 from datetime import datetime
-from typing import Any
 from dotenv import load_dotenv
 from notion_client import Client as NotionClient
 

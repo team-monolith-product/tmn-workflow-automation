@@ -1,4 +1,12 @@
 import copy
+import os
+from pathlib import Path
+from uuid import uuid4
+
+import psycopg
+import pytest
+from psycopg import sql
+from psycopg.conninfo import make_conninfo
 
 from service.revenue.normalize import normalize_rows
 
@@ -113,3 +121,36 @@ def sheet_response() -> dict:
 
 def normalized_rows(response: dict | None = None) -> tuple[list[dict], list[str]]:
     return normalize_rows(response or sheet_response(), TABS)
+
+
+@pytest.fixture
+def revenue_database(monkeypatch):
+    from scripts.sync_revenue_ledger import replace_rows
+    from service.db import connect
+
+    dsn = os.environ.get("REVENUE_TEST_DATABASE_URL")
+    if not dsn:
+        pytest.skip("REVENUE_TEST_DATABASE_URL이 필요합니다")
+    schema = "revenue_test_" + uuid4().hex
+    with psycopg.connect(dsn, autocommit=True) as admin:
+        admin.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
+        test_dsn = make_conninfo(dsn, options=f"-c search_path={schema}")
+        monkeypatch.setenv("KNOWLEDGE_DATABASE_URL", test_dsn)
+        try:
+            with connect() as conn:
+                conn.execute(
+                    (
+                        Path(__file__).resolve().parents[1]
+                        / "migrations/knowledge/006_revenue_transactions.sql"
+                    ).read_text()
+                )
+                conn.execute(
+                    "CREATE TABLE query_log (actor text, tool text, query text, filters jsonb, latency_ms int)"
+                )
+                rows, _ = normalized_rows()
+                replace_rows(conn, rows)
+            yield test_dsn
+        finally:
+            admin.execute(
+                sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema))
+            )
