@@ -2,4 +2,4 @@ target-version = "py314"
 src = [".", "tests"]
 
 [lint]
-select = ["F401", "F541", "F821", "F841", "I001"]
+select = ["F401", "F541", "F821", "F841", "I001", "UP006"]
