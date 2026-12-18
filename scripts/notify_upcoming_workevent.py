@@ -9,7 +9,6 @@ import argparse
 import os
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
-from typing import Dict, List, Set, Tuple
 
 from dotenv import load_dotenv
 from slack_sdk import WebClient
@@ -34,7 +33,7 @@ CHANNEL_ID = "C08EUJJSZF1"  # 게시 채널
 DEFAULT_LOOKAHEAD_DAYS = 10
 
 
-def fetch_absence_between(start_dt: datetime, end_dt: datetime) -> List[dict]:
+def fetch_absence_between(start_dt: datetime, end_dt: datetime) -> list[dict]:
     """
     특정 기간 내의 확정된 근태 이벤트를 조회합니다.
 
@@ -43,7 +42,7 @@ def fetch_absence_between(start_dt: datetime, end_dt: datetime) -> List[dict]:
         end_dt (datetime): 조회 종료 날짜
 
     Returns:
-        List[dict]: 근태 이벤트 목록 (상태가 "APPROVED" 또는 "INFORMED"인 이벤트만)
+        list[dict]: 근태 이벤트 목록 (상태가 "APPROVED" 또는 "INFORMED"인 이벤트만)
     """
     try:
         response = get_workevent(
@@ -61,25 +60,25 @@ def fetch_absence_between(start_dt: datetime, end_dt: datetime) -> List[dict]:
 
 
 def build_absence_set(
-    events: List[dict],
-    code_map: Dict[str, str],
+    events: list[dict],
+    code_map: dict[str, str],
     *,
     start: date,
     end: date,
-) -> Set[Tuple[date, str, str]]:
+) -> set[tuple[date, str, str]]:
     """
     근태 이벤트 목록에서 (날짜, 이름, 종류) 집합을 생성합니다.
 
     Args:
-        events (List[dict]): 근태 이벤트 목록
-        code_map (Dict[str, str]): 이벤트 코드와 텍스트 매핑
+        events (list[dict]): 근태 이벤트 목록
+        code_map (dict[str, str]): 이벤트 코드와 텍스트 매핑
         start (date): 시작 날짜
         end (date): 종료 날짜
 
     Returns:
-        Set[Tuple[date, str, str]]: (날짜, 이름, 종류) 집합
+        set[tuple[date, str, str]]: (날짜, 이름, 종류) 집합
     """
-    uniq: Set[Tuple[date, str, str]] = set()
+    uniq: set[tuple[date, str, str]] = set()
 
     try:
         for ev in events:
@@ -118,22 +117,22 @@ def fmt(dt: date) -> str:
 
 
 def _compress_person_ranges(
-    dates: List[date], kind_by_date: Dict[date, str]
-) -> List[Tuple[date, date, str]]:
+    dates: list[date], kind_by_date: dict[date, str]
+) -> list[tuple[date, date, str]]:
     """
     단일 인원의 연속된 근태 구간을 압축합니다.
 
     Args:
-        dates (List[date]): 날짜 목록
-        kind_by_date (Dict[date, str]): 날짜별 근태 종류
+        dates (list[date]): 날짜 목록
+        kind_by_date (dict[date, str]): 날짜별 근태 종류
 
     Returns:
-        List[Tuple[date, date, str]]: (시작일, 종료일, 종류) 목록
+        list[tuple[date, date, str]]: (시작일, 종료일, 종류) 목록
     """
     if not dates:
         return []
 
-    ranges: List[Tuple[date, date, str]] = []
+    ranges: list[tuple[date, date, str]] = []
     start = last = dates[0]
     cur_kind = kind_by_date[start]
 
@@ -150,12 +149,12 @@ def _compress_person_ranges(
     return ranges
 
 
-def make_summary(absence_set: Set[Tuple[date, str, str]]) -> str:
+def make_summary(absence_set: set[tuple[date, str, str]]) -> str:
     """
     근태 데이터를 이름·종류별로 한 줄씩 정리한 요약을 생성합니다.
 
     Args:
-        absence_set (Set[Tuple[date, str, str]]): (날짜, 이름, 종류) 집합
+        absence_set (set[tuple[date, str, str]]): (날짜, 이름, 종류) 집합
 
     Returns:
         str: 요약 문자열
@@ -164,11 +163,11 @@ def make_summary(absence_set: Set[Tuple[date, str, str]]) -> str:
         return "예정된 근태 이벤트가 없습니다."
 
     # 이름→{date:kind}
-    person_map: defaultdict[str, Dict[date, str]] = defaultdict(dict)
+    person_map: defaultdict[str, dict[date, str]] = defaultdict(dict)
     for dt, name, kind in absence_set:
         person_map[name][dt] = kind
 
-    lines: List[str] = []
+    lines: list[str] = []
     for name in sorted(person_map):
         kd = person_map[name]
         ranges = _compress_person_ranges(sorted(kd), kd)
