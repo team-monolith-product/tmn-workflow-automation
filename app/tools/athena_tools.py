@@ -3,7 +3,8 @@ AWS Athena 관련 LangChain Tools
 """
 
 import re
-from typing import Annotated, Any, Callable
+from collections.abc import Callable
+from typing import Annotated, Any
 
 from langchain_core.tools import tool
 from pydantic import Field

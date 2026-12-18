@@ -12,8 +12,9 @@
 """
 
 import json
+from collections.abc import Callable
 from datetime import datetime, timedelta
-from typing import Any, Callable
+from typing import Any
 
 from notion_client import Client
 

@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 import argparse
 import os
-from typing import Iterator
+from collections.abc import Iterator
 
 import dotenv
 from github import GithubException, UnknownObjectException

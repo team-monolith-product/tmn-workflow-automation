@@ -10,7 +10,8 @@
 
 import hashlib
 import hmac
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 import psycopg
 

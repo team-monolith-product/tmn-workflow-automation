@@ -7,7 +7,7 @@ PyGithub 라이브러리를 사용하여 Organization의 리포지토리를 관�
 
 import os
 import sys
-from typing import Generator
+from collections.abc import Generator
 
 from dotenv import load_dotenv
 from github import Github, GithubException
