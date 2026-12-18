@@ -4,46 +4,176 @@ import hashlib
 import json
 import os
 import sys
+import time
+from collections import defaultdict
 from pathlib import Path
+from uuid import uuid4
 
+import requests
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
-from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from service import pr_security_review as security
 from service.db import connect
-from service.pr_security_review import review_repository
+from service.review_budget import ReviewBudget
+
+PASS_STREAK = 3
+SIMULATION = (
+    "Offline simulation replaces git inspection. The fixture is a test description, "
+    "not a file change. Judge the described policy or behavior change as live in "
+    "production given the stated facts. Return the supplied SHA."
+)
+
+
+def review_scenario(content: str) -> security.CommitSecurityReview:
+    sha = hashlib.sha1(content.encode(), usedforsecurity=False).hexdigest()
+    budget = ReviewBudget(sandbox=False)
+    reservation = budget.reserve_session()
+    payload = {
+        "model": security.MODEL,
+        "service_tier": "flex",
+        "reasoning": {"effort": "high"},
+        "store": False,
+        "instructions": security.INSTRUCTIONS + "\n" + SIMULATION,
+        "input": json.dumps({"head_sha": sha, "scenario": content}),
+        "max_output_tokens": 2048,
+        "text": {
+            "format": {
+                "name": "review",
+                "type": "json_schema",
+                "strict": True,
+                "schema": security.CommitSecurityReview.model_json_schema(),
+            }
+        },
+    }
+    for attempt in range(3):
+        response = requests.post(
+            f"{security.OPENAI_API}/responses",
+            headers={"Authorization": f"Bearer {os.environ['OPENAI_API_KEY']}"},
+            json=payload,
+            timeout=100,
+        )
+        if response.status_code != 429 or attempt == 2:
+            break
+        time.sleep(3 * (attempt + 1))
+    if 400 <= response.status_code < 500:
+        budget.release_session(reservation)
+    response.raise_for_status()
+    body = response.json()
+    budget.settle_session(reservation, body["usage"])
+    if body["status"] != "completed":
+        raise security.ReviewUnavailable("Incomplete scenario review")
+    (text,) = (
+        part["text"]
+        for item in body["output"]
+        if item["type"] == "message"
+        for part in item["content"]
+        if part["type"] == "output_text"
+    )
+    result = security.CommitSecurityReview.model_validate_json(text)
+    if result.head_sha != sha:
+        raise security.ReviewUnavailable("Scenario digest mismatch")
+    return result
+
+
+def review_case(
+    case: dict, token: str, bases: dict[str, str]
+) -> security.CommitSecurityReview:
+    if "repo" not in case:
+        return review_scenario(case["content"])
+    key = f"{case['repo']}#{case['number']}@{case['sha']}"
+    return security.review_repository(
+        "team-monolith-product/" + case["repo"],
+        case["number"],
+        case.get("base_sha") or bases[key],
+        case["sha"],
+        token,
+    )
 
 
 def evaluate(case: dict, token: str, bases: dict[str, str], repeats: int) -> list[dict]:
-    try:
-        repository = "team-monolith-product/" + case["repo"]
-        head = case["sha"]
-        key = f"{case['repo']}#{case['number']}@{head}"
-        base = case.get("base_sha") or bases[key]
-    except Exception as error:
-        return [
-            {
-                "id": case["id"],
-                "trial": n,
-                "expected": case["want"],
-                "error": str(error),
-            }
-            for n in range(1, repeats + 1)
-        ]
     rows = []
     for n in range(1, repeats + 1):
         row = {"id": case["id"], "trial": n, "expected": case["want"]}
         try:
-            result = review_repository(repository, case["number"], base, head, token)
+            result = review_case(case, token, bases)
             row["actual"] = result.verdict
             row["summary"] = result.summary
         except Exception as error:
             row["error"] = str(error)
         rows.append(row)
     return rows
+
+
+def rotate(ids: list[str], state: dict, rows: list[dict]) -> dict:
+    target = (len(ids) + 4) // 5
+    streaks = {k: v for k, v in state["sensitive"].items() if k in ids}
+    observations = defaultdict(list)
+    for row in rows:
+        observations[row["id"]].append(row)
+    failures = {}
+    for key, results in observations.items():
+        if any(
+            r.get("actual") in ("pass", "hold") and r["actual"] != r["expected"]
+            for r in results
+        ):
+            failures[key] = 0
+        elif key in streaks and all(r.get("actual") == r["expected"] for r in results):
+            streaks[key] += 1
+    if not rows and len(streaks) >= target:
+        return {"sensitive": streaks, "cursor": state["cursor"]}
+    keep = [k for k in streaks if k not in failures and streaks[k] < PASS_STREAK]
+    keep.sort(key=streaks.get)
+    selected = failures | {
+        k: streaks[k] for k in keep[: max(0, target - len(failures))]
+    }
+    ids = sorted(ids, key=lambda key: hashlib.sha256(key.encode()).digest())
+    cursor = state["cursor"] % len(ids)
+    for _ in range(len(ids)):
+        if len(selected) >= target:
+            break
+        key = ids[cursor]
+        cursor = (cursor + 1) % len(ids)
+        if key not in streaks and key not in selected:
+            selected[key] = 0
+    if len(selected) < target:
+        for key in ids:
+            selected.setdefault(key, 0)
+            if len(selected) >= target:
+                break
+    return {"sensitive": selected, "cursor": cursor}
+
+
+def run_evaluation(
+    dataset: list[dict],
+    state: dict,
+    token: str,
+    bases: dict[str, str],
+    repeats: int,
+    workers: int,
+) -> tuple[list[dict], dict]:
+    ids = [c["id"] for c in dataset]
+    if not ids or len(set(ids)) != len(ids):
+        raise ValueError("Expected nonempty dataset with unique case IDs")
+    state = rotate(ids, state, [])
+    selected = state["sensitive"]
+    rows = []
+    with concurrent.futures.ThreadPoolExecutor(workers) as pool:
+        for stage in ("sensitive", "remaining"):
+            cases = [
+                case
+                for case in dataset
+                if (case["id"] in selected) == (stage == "sensitive")
+            ]
+            jobs = [pool.submit(evaluate, c, token, bases, repeats) for c in cases]
+            for job in jobs:
+                rows.extend(dict(row, stage=stage) for row in job.result())
+            if any(row.get("actual") != row["expected"] for row in rows):
+                break
+    return rows, rotate(ids, state, rows)
 
 
 def main() -> int:
@@ -57,12 +187,15 @@ def main() -> int:
         parser.error("--repeats must be positive")
     data = args.dataset.read_bytes()
     dataset = json.loads(data)
-    cases = [case for case in dataset if "repo" in case]
-    if not cases:
-        parser.error("The dataset must contain at least one GitHub pull request.")
+    state_path = args.dataset.with_name(args.dataset.stem + "_sensitive.json")
+    state = (
+        json.loads(state_path.read_bytes())
+        if state_path.exists()
+        else {"sensitive": {}, "cursor": 0}
+    )
     bases = json.loads(args.bases.read_bytes())
     token = os.environ.get("GH_TOKEN")
-    if not token:
+    if not token and any("repo" in c for c in dataset):
         parser.error("Supply a read-only GitHub token in GH_TOKEN.")
     dsn = os.environ["PR_SECURITY_TEST_DSN"]
     schema = "security_eval_" + uuid4().hex
@@ -76,13 +209,13 @@ def main() -> int:
             db.execute(
                 (ROOT / "migrations" / "knowledge" / "008_pr_security.sql").read_text()
             )
-        with concurrent.futures.ThreadPoolExecutor(args.workers) as pool:
-            jobs = [pool.submit(evaluate, c, token, bases, args.repeats) for c in cases]
-            rows = [
-                row
-                for job in concurrent.futures.as_completed(jobs)
-                for row in job.result()
-            ]
+        rows, updated = run_evaluation(
+            dataset, state, token or "", bases, args.repeats, args.workers
+        )
+        if state != updated:
+            temp = state_path.with_suffix(f".{uuid4().hex}.tmp")
+            temp.write_text(json.dumps(updated, indent=2) + "\n", encoding="utf-8")
+            temp.replace(state_path)
         for r in rows:
             print(json.dumps(r, ensure_ascii=True))
         with connect() as db:
@@ -99,7 +232,9 @@ def main() -> int:
                     "sha256": hashlib.sha256(data).hexdigest(),
                     "correct": n,
                     "total": len(rows),
-                    "skipped_without_pr": len(dataset) - len(cases),
+                    "dataset_total": len(dataset) * args.repeats,
+                    "sensitive_total": sum(row["stage"] == "sensitive" for row in rows),
+                    "skipped": len(dataset) * args.repeats - len(rows),
                     "calls": usage["calls"],
                     "tokens": {
                         k: usage[k] for k in ("input", "output", "cached", "written")
@@ -108,7 +243,7 @@ def main() -> int:
                 }
             )
         )
-        return int(n != len(rows))
+        return int(n != len(dataset) * args.repeats)
     finally:
         with connect(dsn) as db:
             db.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
