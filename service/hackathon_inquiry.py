@@ -274,7 +274,7 @@ def is_dummy_phone(raw: str) -> bool:
     digits = phone_digits(raw)
     if not digits:
         return False
-    tail = digits[3:] if digits.startswith("010") else digits
+    tail = digits.removeprefix("010")
     return len(set(tail)) <= 1
 
 

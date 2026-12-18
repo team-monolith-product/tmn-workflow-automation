@@ -35,7 +35,7 @@ async def list_redash_dashboards() -> str:
 
         return "\n".join(result)
     except Exception as e:
-        return f"대시보드 목록 조회 중 오류 발생: {str(e)}"
+        return f"대시보드 목록 조회 중 오류 발생: {e!s}"
 
 
 @tool
@@ -105,7 +105,7 @@ async def read_redash_dashboard(
 
         return "\n".join(result)
     except Exception as e:
-        return f"대시보드 조회 중 오류 발생: {str(e)}"
+        return f"대시보드 조회 중 오류 발생: {e!s}"
 
 
 @tool
@@ -136,4 +136,4 @@ async def read_redash_query(
 
         return "\n".join(result)
     except Exception as e:
-        return f"쿼리 조회 중 오류 발생: {str(e)}"
+        return f"쿼리 조회 중 오류 발생: {e!s}"

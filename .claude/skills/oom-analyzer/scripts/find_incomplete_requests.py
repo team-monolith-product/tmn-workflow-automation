@@ -243,7 +243,7 @@ def main():
             by_path.items(), key=lambda x: len(x[1]), reverse=True
         ):
             print(f"\n[{len(reqs)}x] {reqs[0]['method']} {path}")
-            unique_ips = list(set(req["ip"] for req in reqs))
+            unique_ips = list({req["ip"] for req in reqs})
             print(f"  IPs: {', '.join(unique_ips[:5])}")
             if len(unique_ips) > 5:
                 print(f"       ... and {len(unique_ips) - 5} more IPs")

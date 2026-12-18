@@ -143,8 +143,6 @@ class NotionAutomationSource(BaseModel):
 class NotionPageProperty(BaseModel):
     """Notion 페이지 속성 (동적으로 처리)"""
 
-    pass
-
 
 class WebhookPayload(BaseModel):
     """노션 Automation Webhook 페이로드"""
@@ -486,7 +484,7 @@ async def handle_webhook(
         logger.info("=" * 80)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Webhook 처리 중 오류가 발생했습니다: {str(e)}",
+            detail=f"Webhook 처리 중 오류가 발생했습니다: {e!s}",
         )
 
 

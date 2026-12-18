@@ -39,7 +39,7 @@ def get_github_client() -> Github:
         )
 
     # 토큰 형식 기본 검증 (ghp_ 또는 github_pat_ 접두사)
-    if not (token.startswith("ghp_") or token.startswith("github_pat_")):
+    if not token.startswith(("ghp_", "github_pat_")):
         print(
             "경고: GitHub 토큰 형식이 예상과 다릅니다. "
             "Personal Access Token 또는 Fine-grained Token인지 확인해주세요.",

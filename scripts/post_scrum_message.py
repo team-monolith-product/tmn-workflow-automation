@@ -299,9 +299,7 @@ def format_task_line(task: dict[str, Any], pr_warning_enabled: bool = True) -> s
             warning_text = " PR이 없으므로 일정 조정이 필요합니다."
 
     # 메시지 포맷
-    message = f"- <{task['url']}|{task['title']}>{deadline_text}{warning_text}"
-
-    return message
+    return f"- <{task['url']}|{task['title']}>{deadline_text}{warning_text}"
 
 
 if __name__ == "__main__":

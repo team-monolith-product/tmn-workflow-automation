@@ -36,7 +36,7 @@ class TestRedashIntegration:
             assert "results" in result
             print("✓ 대시보드 목록 조회 성공")
         except Exception as e:
-            print(f"✗ 대시보드 목록 조회 실패: {str(e)}")
+            print(f"✗ 대시보드 목록 조회 실패: {e!s}")
             raise
 
     async def test_search_queries(self):
@@ -57,7 +57,7 @@ class TestRedashIntegration:
             assert "results" in result
             print("✓ 쿼리 검색 성공")
         except Exception as e:
-            print(f"✗ 쿼리 검색 실패: {str(e)}")
+            print(f"✗ 쿼리 검색 실패: {e!s}")
             raise
 
 
@@ -76,7 +76,7 @@ class TestAthenaIntegration:
             assert client._service_model.service_name == "athena"
             print("✓ Athena 클라이언트 생성 성공")
         except Exception as e:
-            print(f"✗ Athena 클라이언트 생성 실패: {str(e)}")
+            print(f"✗ Athena 클라이언트 생성 실패: {e!s}")
             raise
 
     @pytest.mark.skip(
@@ -98,7 +98,7 @@ class TestAthenaIntegration:
             assert "ResultSet" in result
             print("✓ 쿼리 실행 성공")
         except Exception as e:
-            print(f"✗ 쿼리 실행 실패: {str(e)}")
+            print(f"✗ 쿼리 실행 실패: {e!s}")
             raise
 
 

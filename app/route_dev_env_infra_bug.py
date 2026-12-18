@@ -50,9 +50,7 @@ async def route_dev_env_infra_bug(
     working_emails = get_working_emails()
     email_to_user_id = await get_email_to_user_id_async(slack_client)
     team_to_emails = await get_team_to_emails(slack_client, email_to_user_id)
-    all_emails = list(
-        set([email for emails in team_to_emails.values() for email in emails])
-    )
+    all_emails = list({email for emails in team_to_emails.values() for email in emails})
     email_to_bug_count = get_email_to_bug_count(redis_client, all_emails)
     reason_text, assignee_email = select_assignee_email(
         team, priority, working_emails, team_to_emails, email_to_bug_count

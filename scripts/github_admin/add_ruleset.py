@@ -93,7 +93,7 @@ def load_ruleset_template(ruleset_file: str) -> dict:
     if not ruleset_path.exists():
         raise FileNotFoundError(f"Ruleset 파일을 찾을 수 없습니다: {ruleset_path}")
 
-    with open(ruleset_path, "r", encoding="utf-8") as f:
+    with open(ruleset_path, encoding="utf-8") as f:
         return json.load(f)
 
 
@@ -119,7 +119,7 @@ def load_repo_rulesets_config() -> dict[str, dict]:
     if not config_path.exists():
         return {}
 
-    with open(config_path, "r", encoding="utf-8") as f:
+    with open(config_path, encoding="utf-8") as f:
         return json.load(f)
 
 
