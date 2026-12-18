@@ -49,7 +49,7 @@ def send(client: TestClient, payload: dict | list, event: str = "issue_comment")
 
 
 @pytest.mark.parametrize(
-    "body,command", [("/deploy", "deploy"), ("/security-review", "review")]
+    ("body", "command"), [("/deploy", "deploy"), ("/security-review", "review")]
 )
 def test_signed_request_executes_without_legacy_credentials(
     client, payload, monkeypatch, body, command
@@ -362,7 +362,7 @@ def test_real_conflict_leaves_develop_unchanged(git_repository):
 
 
 @pytest.mark.parametrize(
-    "repository,files,resolves",
+    ("repository", "files", "resolves"),
     [
         (github_deploy.JLEXT_REPOSITORY, ["package.json"], True),
         (github_deploy.JLEXT_REPOSITORY, ["file.txt"], False),

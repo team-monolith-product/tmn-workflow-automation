@@ -126,7 +126,7 @@ def test_보낸_사람_머리가_특이해도_주소를_읽고_못_읽으면_실
     spoof = parse_headers('From: "<partner@school.kr>" <me@evil.kr>')
     assert spoof.from_address == "me@evil.kr"
     # 주소를 못 읽으면 조용히 넘기지 않고 실패로 올려 포기 알림까지 가게 한다
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="보낸 사람 주소"):
         parse_headers("From: undisclosed-recipients")
     # From 이 아예 없는 원본(SES 안내)은 빈 주소다
     assert parse_headers("Subject: setup").from_address == ""

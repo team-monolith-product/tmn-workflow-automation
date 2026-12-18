@@ -16,9 +16,20 @@ def test_numeric_preserves_decimals_and_negative_amounts():
     assert number("9,090.123") == Decimal("9090.123")
     assert number("-200.5") == Decimal("-200.5")
     assert number("") is None
-    for value in ("invalid", "NaN", "Infinity", ""):
-        with pytest.raises(ValueError):
-            number(value, required=True)
+
+
+@pytest.mark.parametrize(
+    ("value", "message"),
+    [
+        ("invalid", "숫자를 읽을 수 없음"),
+        ("", "숫자를 읽을 수 없음"),
+        ("NaN", "유한수가 아님"),
+        ("Infinity", "유한수가 아님"),
+    ],
+)
+def test_required_number_rejects_invalid_values(value, message):
+    with pytest.raises(ValueError, match=message):
+        number(value, required=True)
 
 
 def test_rows_keep_fiscal_year_planned_and_old_category_mapping():
@@ -39,12 +50,12 @@ def test_rows_keep_fiscal_year_planned_and_old_category_mapping():
 
 
 @pytest.mark.parametrize(
-    "column,value", [(0, "2026-02-30"), (0, "3월중"), (0, ""), (5, "합계")]
+    ("column", "value"), [(0, "2026-02-30"), (0, "3월중"), (0, ""), (5, "합계")]
 )
 def test_invalid_transaction_reports_source_row(column, value):
     raw = sheet_response()
     raw["valueRanges"][1]["values"][1][column] = value
-    with pytest.raises(ValueError, match="26년 매출장.*2행"):
+    with pytest.raises(ValueError, match=r"26년 매출장.*2행"):
         normalized_rows(raw)
 
 

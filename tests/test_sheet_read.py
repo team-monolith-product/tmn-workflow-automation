@@ -54,7 +54,7 @@ def test_시트_링크가_아니면_거절한다():
 def test_영문_시트_이름은_ID로_보지_않는다():
     # 길이만 보면 "2026_customer_satisfaction_survey" 같은 이름이 ID 로 오인돼
     # Drive 검색을 건너뛰고, 사람은 "공유를 확인하십시오" 대신 구글 404 를 본다.
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="시트 링크에서 ID"):
         locate.parse_target("2026_customer_satisfaction_survey")
 
 

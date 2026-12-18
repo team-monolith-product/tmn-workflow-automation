@@ -169,7 +169,7 @@ def test_실제_제출은_테스트가_아니다():
 
 
 @pytest.mark.parametrize(
-    "raw, valid",
+    ("raw", "valid"),
     [
         ("010-2222-3333", True),
         ("01012345678", True),
@@ -194,7 +194,7 @@ def test_기관명에_대학이_있으면_대상이_학교여도_대학으로_�
 
 
 @pytest.mark.parametrize(
-    "scale, expected",
+    ("scale", "expected"),
     [
         ("30명", 30),
         ("30", 30),
@@ -221,7 +221,7 @@ def test_희망_시기는_연월일이_있을_때만_날짜로_읽는다():
 
 
 @pytest.mark.parametrize(
-    "customer, headcount, expected",
+    ("customer", "headcount", "expected"),
     [
         ("고교·K12", 30, "200만 원"),
         ("고교·K12", 50, "260만 원"),

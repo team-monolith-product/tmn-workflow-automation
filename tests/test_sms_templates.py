@@ -19,13 +19,13 @@ def test_수신번호에서_하이픈을_걷어낸다():
 
 
 def test_자릿수가_안_맞으면_거절한다():
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="수신번호 형식 오류"):
         templates.normalize_phone("010-123")
 
 
 def test_0으로_시작하지_않으면_거절한다():
     # 모델이 to 를 JSON 수로 내면 선행 0 이 사라져 자릿수만 맞는 값이 온다.
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="수신번호 형식 오류"):
         templates.normalize_phone("1011111111")
 
 

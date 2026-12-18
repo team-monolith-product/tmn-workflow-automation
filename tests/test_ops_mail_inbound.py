@@ -188,7 +188,7 @@ def test_처리가_실패하면_이유를_남긴다(monkeypatch):
     )
 
     # When : 원본을 처리하다 실패하면
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="깨진 MIME"):
         asyncio.run(inbound.process_object("bucket", "ops/abc"))
 
     # Then : 그 이유를 남겨 횟수를 다 쓰면 알림에 보이게 한다
