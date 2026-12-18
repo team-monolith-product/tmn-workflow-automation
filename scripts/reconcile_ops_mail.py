@@ -25,7 +25,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 import argparse
 import asyncio
 import os
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from dotenv import load_dotenv
 from slack_sdk.web.async_client import AsyncWebClient
@@ -54,7 +54,7 @@ async def reconcile(dry_run: bool) -> None:
         dry_run: True 면 처리할 키만 출력합니다
     """
     bucket = os.environ["OPS_MAIL_S3_BUCKET"]
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     keys = [
         item["Key"]
         for item in await asyncio.to_thread(list_objects, bucket, PREFIX)

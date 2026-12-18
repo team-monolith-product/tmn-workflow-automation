@@ -6,7 +6,7 @@
 """
 
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pytest
 
@@ -97,7 +97,7 @@ def test_안_바뀐_시트는_머리행을_안_읽는다(monkeypatch):
 
 def test_수정되면_다시_읽는다(monkeypatch):
     _drive(monkeypatch, FILES)
-    stale = {"AAA": datetime(2020, 1, 1, tzinfo=timezone.utc)}
+    stale = {"AAA": datetime(2020, 1, 1, tzinfo=UTC)}
 
     collected, _, skipped = sync.collect(FILES, stale)
 

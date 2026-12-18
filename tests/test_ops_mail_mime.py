@@ -252,7 +252,7 @@ def test_받은_시각은_맨_위_Received_헤더에서_읽고_Date_는_쓰지_�
 
     # Then : Date 가 아니라 맨 위(SES) Received 의 시각을 쓰고, 없거나 깨졌으면 None
     assert skewed.received_at == datetime.datetime(
-        2026, 11, 3, 0, 0, 5, tzinfo=datetime.timezone.utc
+        2026, 11, 3, 0, 0, 5, tzinfo=datetime.UTC
     )
     assert broken.received_at is None
     assert missing.received_at is None

@@ -2,7 +2,7 @@
 
 import json
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from unittest.mock import patch
 
 import psycopg
@@ -78,7 +78,7 @@ def test_jsonb는_한글을_그대로_쓴다():
 
 
 def test_시각은_ISO로_적는다():
-    value = datetime(2026, 8, 6, 9, 30, tzinfo=timezone.utc)
+    value = datetime(2026, 8, 6, 9, 30, tzinfo=UTC)
     assert format_value(value) == "2026-08-06T09:30:00+00:00"
 
 

@@ -5,7 +5,7 @@
 import io
 import re
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from email import message_from_bytes, policy
 from email.generator import BytesGenerator
 from email.header import decode_header, make_header
@@ -302,7 +302,7 @@ def _received_at(header: str) -> datetime | None:
     except (TypeError, ValueError, IndexError):
         return None
     if received_at.tzinfo is None:
-        return received_at.replace(tzinfo=timezone.utc)
+        return received_at.replace(tzinfo=UTC)
     return received_at
 
 

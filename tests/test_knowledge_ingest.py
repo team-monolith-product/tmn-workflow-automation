@@ -1,7 +1,7 @@
 """지식베이스 스레드 정규화 테스트"""
 
 import json
-from datetime import timezone
+from datetime import UTC
 
 from service.knowledge.ingest import (
     author_of,
@@ -95,7 +95,7 @@ def test_distill_after는_마지막_활동_기준으로_미뤄진다():
 
 def test_source_created_at은_부모_ts를_UTC로_변환한다():
     created = _row()["source_created_at"]
-    assert created.tzinfo == timezone.utc
+    assert created.tzinfo == UTC
     assert created.timestamp() == 1785338608.347569
 
 

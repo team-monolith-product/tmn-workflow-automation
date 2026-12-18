@@ -223,7 +223,7 @@ def test_자동응답은_스레드가_없으면_슬랙에_올리지_않고_있�
 
 
 def test_정리_작업은_오래된_미처리_원본만_다시_처리한다(monkeypatch):
-    now = datetime.datetime.now(datetime.timezone.utc)
+    now = datetime.datetime.now(datetime.UTC)
     objects = [
         {"Key": "ops/done", "LastModified": now - datetime.timedelta(hours=1)},
         {"Key": "ops/lost", "LastModified": now - datetime.timedelta(hours=1)},
@@ -247,7 +247,7 @@ def test_정리_작업은_오래된_미처리_원본만_다시_처리한다(monk
 
 
 def test_정리_작업은_원본_하나가_실패해도_나머지를_처리한다(monkeypatch):
-    old = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=1)
+    old = datetime.datetime.now(datetime.UTC) - datetime.timedelta(hours=1)
     objects = [
         {"Key": "ops/bad", "LastModified": old},
         {"Key": "ops/ok", "LastModified": old},
