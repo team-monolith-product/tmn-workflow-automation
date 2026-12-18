@@ -253,6 +253,24 @@ def execute(installation_id: int, inputs: dict[str, str]) -> None:
         report_failure(installation_id, inputs, details)
 
 
+def git_environment(root: Path, token: str) -> dict[str, str]:
+    askpass = root / "askpass.sh"
+    askpass.write_text(
+        '#!/bin/sh\ncase "$1" in *Username*) printf "%s" "x-access-token" ;; *) printf "%s" "$DEPLOY_GIT_TOKEN" ;; esac\n',
+        encoding="utf-8",
+    )
+    askpass.chmod(0o700)
+    return {
+        **os.environ,
+        "GIT_ASKPASS": str(askpass),
+        "GIT_TERMINAL_PROMPT": "0",
+        "DEPLOY_GIT_TOKEN": token,
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_COUNT": "0",
+    }
+
+
 def merge(
     repository: str,
     issue_number: int,
@@ -269,21 +287,7 @@ def merge(
     logs: list[str] = []
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
-        askpass = root / "askpass.sh"
-        askpass.write_text(
-            '#!/bin/sh\ncase "$1" in *Username*) printf "%s" "x-access-token" ;; *) printf "%s" "$DEPLOY_GIT_TOKEN" ;; esac\n',
-            encoding="utf-8",
-        )
-        askpass.chmod(0o700)
-        environment = {
-            **os.environ,
-            "GIT_ASKPASS": str(askpass),
-            "GIT_TERMINAL_PROMPT": "0",
-            "DEPLOY_GIT_TOKEN": token,
-            "GIT_CONFIG_NOSYSTEM": "1",
-            "GIT_CONFIG_GLOBAL": os.devnull,
-            "GIT_CONFIG_COUNT": "0",
-        }
+        environment = git_environment(root, token)
         work = root / "repository"
         work.mkdir()
         commands = [
