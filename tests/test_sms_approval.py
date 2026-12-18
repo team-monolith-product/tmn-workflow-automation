@@ -369,7 +369,8 @@ async def test_타임아웃은_안_나갔다고_말하지_않는다(client, hand
         await _click(handlers, sms.APPROVE, _press(client, sms.APPROVE), client)
 
     text = client.updated[0]["text"]
-    assert "안 나갔" not in text and "실패" not in text
+    assert "안 나갔" not in text
+    assert "실패" not in text
     assert "모릅니다" in text
 
 

@@ -37,7 +37,8 @@ def source_data(monkeypatch):
 
 def test_collection_includes_live_crm_in_same_batch(source_data):
     rows, warnings = batch.collect_rows()
-    assert len(rows) == 5 and warnings == []
+    assert len(rows) == 5
+    assert warnings == []
     school = next(r for r in rows if r["customer"] == "도담고등학교")
     assert school["edu_office"] == "세종교육청"
     assert school["budget_sources"] == ["자체,정책", "교육청"]
@@ -89,7 +90,8 @@ async def test_fetch_crm_merges_multiselect_terms_across_deals(monkeypatch):
 
     actual_orgs, deals, actual_programs = await enrich.fetch_crm()
 
-    assert actual_orgs == orgs and actual_programs == programs
+    assert actual_orgs == orgs
+    assert actual_programs == programs
     assert deals == [
         {
             "school": "도담고등학교",
@@ -157,7 +159,8 @@ def test_normalization_errors_are_reported_without_blocking_sync(
         )
         text = notify.call_args.args[0]
         assert ":warning: 정규화 경고 2건" in text
-        assert "• 미분류" in text and "• CRM 매칭 0건" in text
+        assert "• 미분류" in text
+        assert "• CRM 매칭 0건" in text
 
 
 def test_failure_notifies_slack_and_still_raises(monkeypatch, synced):
@@ -219,4 +222,5 @@ def test_report_keeps_latest_year_even_without_change_and_lists_new_years():
 def test_report_truncates_warnings_to_five():
     text = batch.format_report({}, {}, COMPLETED_AT, [f"경고 {i}" for i in range(7)])
     assert ":warning: 정규화 경고 7건" in text
-    assert "• 경고 4" in text and "• 경고 5" not in text
+    assert "• 경고 4" in text
+    assert "• 경고 5" not in text

@@ -25,7 +25,9 @@ def test_조사가_달라도_같은_토큰이_된다():
     a = tokenize("지식체계를 구축한다")
     b = tokenize("지식체계는 어렵다")
     c = tokenize("지식체계가 필요하다")
-    assert "지식체계" in a and "지식체계" in b and "지식체계" in c
+    assert "지식체계" in a
+    assert "지식체계" in b
+    assert "지식체계" in c
 
 
 def test_긴_조사도_떨어진다():

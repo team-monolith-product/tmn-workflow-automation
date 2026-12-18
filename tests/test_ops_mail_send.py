@@ -280,7 +280,8 @@ def test_받는_사람이_많아도_카드는_한_장이고_전체_명단은_파
     # Then : 카드 한 장에 인원수와 앞쪽 10명만 보이고, 12명 전체 명단은 파일로 올라간다
     card = slack.posts[0]["blocks"][0]["text"]["text"]
     assert len(slack.posts) == 1
-    assert "*12명*" in card and "외 2명" in card
+    assert "*12명*" in card
+    assert "외 2명" in card
     assert slack.uploads[0]["file_uploads"][0]["content"].splitlines() == recipients
     assert "12명" in answer
 

@@ -216,7 +216,8 @@ def test_자동응답은_스레드가_없으면_슬랙에_올리지_않고_있�
 
     # Then : 스레드 없는 상대는 기록만 남기고, 있는 상대는 그 스레드에 단다.
     #        자동응답이라고 남겨 답장할 메일을 고를 때 건너뛴다
-    assert new_slack.posts == [] and len(new_inserted) == 1
+    assert new_slack.posts == []
+    assert len(new_inserted) == 1
     assert new_inserted[0].auto_reply
     assert new_claimed == []
     assert [post["thread_ts"] for post in old_slack.posts] == ["ts-x"]

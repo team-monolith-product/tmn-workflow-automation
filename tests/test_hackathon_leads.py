@@ -151,6 +151,7 @@ def test_봇을_켜기_전에_만든_리드는_빠진_자료를_보지_않고_�
 
     # Then : 빠진 자료는 11/24 이후 리드 하나만, 오늘 연락할 리드는 그대로
     assert "자료가 빠진 리드 1건" in report.text
-    assert "(무산)" in report.text and "(협의)" not in report.text
+    assert "(무산)" in report.text
+    assert "(협의)" not in report.text
     assert "오늘 연락할 리드 1건" in report.text
     notion.blocks.children.list.assert_not_called()

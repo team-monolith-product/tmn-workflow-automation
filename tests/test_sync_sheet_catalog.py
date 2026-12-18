@@ -125,7 +125,8 @@ def test_실패한_시트는_다음_실행에_다시_후보가_된다(monkeypatc
     collected, failed, skipped = sync.collect(FILES, known)
 
     assert [file["id"] for file in failed] == ["AAA"]
-    assert collected == [] and skipped == 1
+    assert collected == []
+    assert skipped == 1
 
 
 def test_modifiedTime_이_없으면_터진다():

@@ -232,7 +232,8 @@ def test_전량으로_받은_이름을_그대로_다시_부를_수_있다():
 
     for name, expected in zip(header, ["가", "x", "010-1"], strict=True):
         got, rows = read.pick(values, [name])
-        assert got == [name] and rows[0] == [expected]
+        assert got == [name]
+        assert rows[0] == [expected]
 
 
 def test_유령_열의_유일화한_이름도_다시_부를_수_있다():
@@ -243,7 +244,8 @@ def test_유령_열의_유일화한_이름도_다시_부를_수_있다():
     got, rows = read.pick(values, ["성함_2"])
 
     assert header == ["성함", "성함_2"]
-    assert got == ["성함_2"] and [row[0] for row in rows] == ["이진선", "김지수"]
+    assert got == ["성함_2"]
+    assert [row[0] for row in rows] == ["이진선", "김지수"]
 
 
 def test_유령_열에_옛_응답이_남아_있으면_합친다():
