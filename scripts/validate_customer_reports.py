@@ -70,18 +70,16 @@ def alert_missing_author(
         dry_run (bool): True이면 Slack 전송 없이 콘솔 출력만
     """
     results = notion.data_sources.query(
-        **{
-            "data_source_id": DATA_SOURCE_ID,
-            "filter": {
-                "and": [
-                    {
-                        "property": "작성 일시",
-                        "created_time": {"on_or_after": CREATED_AFTER},
-                    },
-                    {"property": "작성자", "people": {"is_empty": True}},
-                ]
-            },
-        }
+        data_source_id=DATA_SOURCE_ID,
+        filter={
+            "and": [
+                {
+                    "property": "작성 일시",
+                    "created_time": {"on_or_after": CREATED_AFTER},
+                },
+                {"property": "작성자", "people": {"is_empty": True}},
+            ]
+        },
     )
 
     for result in results.get("results", []):
