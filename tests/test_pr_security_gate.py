@@ -513,6 +513,55 @@ def test_missing_prompt_blocks_queued_work_even_with_approval(gate, command):
     gate.deploy.assert_not_called()
 
 
+@pytest.mark.parametrize("command", ["review", "deploy"])
+def test_missing_prompt_after_base_change_preserves_peer_requirement(gate, command):
+    from service.pr_security_review import CommitSecurityReview
+
+    if command == "review":
+        assert pr_security.prepare_review(REPO, 5, 9, comment_id=45, actor="dev")
+    else:
+        pr_security.enqueue(REPO, 5, BASE, HEAD, 9, 45, "deploy")
+    assert pr_security.work_once()
+    held = gate.checks[1]
+    assert held.output.title == pr_security.NEEDS_PEER
+
+    gate.pr.base.sha = "c" * 40
+    if command == "deploy":
+        gate.pr.base.ref = "release"
+    gate.pr.commits = 2
+    gate.pr.get_commits.side_effect = lambda: [
+        make_commit("d" * 40, "Missing"),
+        make_commit(HEAD),
+    ]
+    edited = {**event("edited"), "changes": {"base": {}}}
+    assert pr_security.refresh_requested_checks("pull_request", edited)
+    assert pr_security.work_once()
+    assert any(
+        check.conclusion == "failure" and check.output.title == pr_human_prompt.TITLE
+        for check in gate.checks.values()
+    )
+    gate.model.assert_called_once()
+    gate.deploy.assert_not_called()
+
+    gate.pr.base.ref = "main"
+    gate.pr.base.sha = BASE
+    gate.pr.commits = 1
+    gate.pr.get_commits.side_effect = lambda: [make_commit(HEAD)]
+    pr_security.refresh_requested_checks("pull_request", edited)
+    gate.model.return_value = CommitSecurityReview(
+        head_sha=HEAD, verdict="pass", summary="Access remains limited."
+    )
+    pr_security.enqueue(REPO, 5, BASE, HEAD, 9, 46, "deploy")
+    assert pr_security.work_once()
+    gate.deploy.assert_not_called()
+    assert held.output.title == pr_security.NEEDS_PEER
+    assert gate.checks[len(gate.checks)].output.title == pr_security.NEEDS_PEER
+    peer_review(gate.pr)
+    assert pr_security.refresh_requested_checks("pull_request_review", event())
+    assert pr_security.work_once()
+    gate.deploy.assert_called_once()
+
+
 def test_held_deploy_resumes_only_after_current_peer_approval(gate):
     pr_security.enqueue(REPO, 5, BASE, HEAD, 9, 45, "deploy")
     assert pr_security.work_once()

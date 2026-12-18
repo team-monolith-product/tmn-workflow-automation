@@ -88,6 +88,10 @@ def set_review_reaction(
         )
 
 
+def requires_peer(check) -> bool:
+    return check.status == "completed" and check.output.title in {NEEDS_PEER, PEER_PASS}
+
+
 def prepare_review(
     repository,
     number,
@@ -146,9 +150,13 @@ def prepare_review(
             conclusion = "action_required"
             output = {"title": REQUEST_TITLE, "summary": REQUEST_HELP}
         actions = [REQUEST_ACTION] if conclusion == "action_required" else []
-        if row and row["check_id"] != replace_id:
-            check_id = row["check_id"]
-            check = repo.get_check_run(check_id)
+        check = (
+            repo.get_check_run(row["check_id"])
+            if row and row["check_id"] != replace_id
+            else None
+        )
+        if check is not None and not (failure and requires_peer(check)):
+            check_id = check.id
             was_missing = (
                 check.conclusion == "failure"
                 and check.output.title == pr_human_prompt.TITLE
@@ -423,10 +431,7 @@ def outstanding_hold(repo, job, check_id):
         ).fetchall()
     for row in earlier:
         check = repo.get_check_run(row["check_id"])
-        if check.status == "completed" and check.output.title in {
-            NEEDS_PEER,
-            PEER_PASS,
-        }:
+        if requires_peer(check):
             return check.output.summary
     return None
 
@@ -468,7 +473,7 @@ def process(job) -> None:
         def cancel():
             if comment_id is not None:
                 set_review_reaction(repo, job["pr"], comment_id, "-1")
-            if check is not None:
+            if check is not None and not requires_peer(check):
                 check.edit(
                     status="completed",
                     conclusion="cancelled",
@@ -499,9 +504,15 @@ def process(job) -> None:
         if not pr_self_review.is_renovate(pr):
             failure = pr_human_prompt.failure(repository, pr, token)
             if failure:
-                check.edit(
-                    status="completed", conclusion="failure", output=failure, actions=[]
-                )
+                if requires_peer(check):
+                    prepare_review(repository, job["pr"], job["installation"])
+                else:
+                    check.edit(
+                        status="completed",
+                        conclusion="failure",
+                        output=failure,
+                        actions=[],
+                    )
                 if comment_id is not None:
                     set_review_reaction(repo, job["pr"], comment_id, "-1")
                 complete(job, active=False)
