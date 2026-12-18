@@ -14,7 +14,7 @@ from github import (
 from github.Repository import Repository
 from requests import RequestException
 
-from app import pr_self_review
+from app import pr_human_prompt, pr_self_review
 from service.db import connect
 from service.pr_security_review import ReviewUnavailable, review_repository
 from service.review_budget import BudgetExhausted
@@ -88,6 +88,10 @@ def set_review_reaction(
         )
 
 
+def requires_peer(check) -> bool:
+    return check.status == "completed" and check.output.title in {NEEDS_PEER, PEER_PASS}
+
+
 def prepare_review(
     repository,
     number,
@@ -104,7 +108,9 @@ def prepare_review(
         repository,
         {"checks": "write", "pull_requests": "write", "contents": "read"},
     )
-    with Github(auth=Auth.Token(token), timeout=12) as github, connect() as db:
+    with Github(
+        auth=Auth.Token(token), timeout=12, per_page=100
+    ) as github, connect() as db:
         db.execute(
             "SELECT pg_advisory_xact_lock(hashtextextended(%s,1))",
             (json.dumps([repository, number]),),
@@ -135,29 +141,45 @@ def prepare_review(
         if button_id is not None and (not row or row["check_id"] != button_id):
             return False
         exempt = pr_self_review.is_renovate(pr)
-        if row and row["check_id"] != replace_id:
-            check_id = row["check_id"]
-            if exempt:
-                check = repo.get_check_run(check_id)
-                if check.output.title != pr_self_review.EXEMPT["title"]:
-                    check.edit(
-                        status="completed",
-                        conclusion="success",
-                        output=pr_self_review.EXEMPT,
-                        actions=[],
-                    )
+        failure = None if exempt else pr_human_prompt.failure(repository, pr, token)
+        if exempt:
+            conclusion, output = "success", pr_self_review.EXEMPT
+        elif failure:
+            conclusion, output = "failure", failure
+        else:
+            conclusion = "action_required"
+            output = {"title": REQUEST_TITLE, "summary": REQUEST_HELP}
+        actions = [REQUEST_ACTION] if conclusion == "action_required" else []
+        check = (
+            repo.get_check_run(row["check_id"])
+            if row and row["check_id"] != replace_id
+            else None
+        )
+        if check is not None and not (failure and requires_peer(check)):
+            check_id = check.id
+            was_missing = (
+                check.conclusion == "failure"
+                and check.output.title == pr_human_prompt.TITLE
+            )
+            if (failure or exempt or was_missing) and (
+                check.conclusion != conclusion
+                or check.output.title != output["title"]
+                or check.output.summary != output["summary"]
+            ):
+                check.edit(
+                    status="completed",
+                    conclusion=conclusion,
+                    output=output,
+                    actions=actions,
+                )
         else:
             check = repo.create_check_run(
                 name=CHECK,
                 head_sha=pr.head.sha,
                 status="completed",
-                conclusion="success" if exempt else "action_required",
-                output=(
-                    pr_self_review.EXEMPT
-                    if exempt
-                    else {"title": REQUEST_TITLE, "summary": REQUEST_HELP}
-                ),
-                actions=[] if exempt else [REQUEST_ACTION],
+                conclusion=conclusion,
+                output=output,
+                actions=actions,
             )
             check_id = check.id
             db.execute(
@@ -168,9 +190,9 @@ def prepare_review(
             )
         if not row or (button_id is None and comment_id is None) or exempt:
             pr_self_review.sync_check(repo, pr, exempt=exempt, reset=changed)
-        if exempt and comment_id is not None:
-            set_review_reaction(repo, number, comment_id, "+1")
-        if exempt or (button_id is None and comment_id is None):
+        if (exempt or failure) and comment_id is not None:
+            set_review_reaction(repo, number, comment_id, "+1" if exempt else "-1")
+        if exempt or failure or (button_id is None and comment_id is None):
             return True
         used = db.execute(
             "SELECT 1 FROM pr_security_job WHERE check_id=%s", (check_id,)
@@ -409,10 +431,7 @@ def outstanding_hold(repo, job, check_id):
         ).fetchall()
     for row in earlier:
         check = repo.get_check_run(row["check_id"])
-        if check.status == "completed" and check.output.title in {
-            NEEDS_PEER,
-            PEER_PASS,
-        }:
+        if requires_peer(check):
             return check.output.summary
     return None
 
@@ -432,7 +451,7 @@ def process(job) -> None:
             "pull_requests": "write" if comment_id is not None else "read",
         },
     )
-    with Github(auth=Auth.Token(token), timeout=15) as github:
+    with Github(auth=Auth.Token(token), timeout=15, per_page=100) as github:
         repo = github.get_repo(repository, lazy=True)
 
         def current():
@@ -454,7 +473,7 @@ def process(job) -> None:
         def cancel():
             if comment_id is not None:
                 set_review_reaction(repo, job["pr"], comment_id, "-1")
-            if check is not None:
+            if check is not None and not requires_peer(check):
                 check.edit(
                     status="completed",
                     conclusion="cancelled",
@@ -469,7 +488,8 @@ def process(job) -> None:
                 )
             complete(job, active=False)
 
-        if current() is None:
+        pr = current()
+        if pr is None:
             cancel()
             return
         if check is None:
@@ -480,6 +500,23 @@ def process(job) -> None:
                 external_id=f"{job['pr']}/{job['comment_id']}/{job['base_sha']}/{job['head_sha']}",
             )
             update_job(job, "check_id=%(cid)s", cid=check.id)
+
+        if not pr_self_review.is_renovate(pr):
+            failure = pr_human_prompt.failure(repository, pr, token)
+            if failure:
+                if requires_peer(check):
+                    prepare_review(repository, job["pr"], job["installation"])
+                else:
+                    check.edit(
+                        status="completed",
+                        conclusion="failure",
+                        output=failure,
+                        actions=[],
+                    )
+                if comment_id is not None:
+                    set_review_reaction(repo, job["pr"], comment_id, "-1")
+                complete(job, active=False)
+                return
 
         waiting = check.status == "completed" and check.output.title == REQUEST_TITLE
         if waiting:

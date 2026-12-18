@@ -11,7 +11,7 @@ from github import GithubException
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
 
-from app import pr_security, pr_self_review
+from app import pr_human_prompt, pr_security, pr_self_review
 from service.db import connect
 from service.review_budget import BudgetExhausted, ReviewBudget
 
@@ -211,6 +211,8 @@ def github_gate(monkeypatch):
     pr.base.sha = BASE
     pr.head.sha = HEAD
     pr.user.id = 2
+    pr.commits = 1
+    pr.get_commits.side_effect = lambda: [make_commit(pr.head.sha)]
     pr.base.repo.get_collaborator_permission.return_value = "write"
     pr.get_reviews.return_value = []
     checks = {}
@@ -268,15 +270,22 @@ def prompt(github_gate, monkeypatch):
     return github_gate
 
 
+def make_commit(sha, message="Change assets\n\nHuman Prompt: 수정해줘"):
+    commit = Mock(sha=sha, parents=[BASE])
+    commit.commit.message = message
+    return commit
+
+
 def renovate(pr):
     pr.user.id = pr_self_review.RENOVATE_ID
     pr.user.type = "Bot"
     pr.head.repo.id = pr.base.repo.id = 1
     pr.commits = 1
-    commit = Mock(sha=pr.head.sha, parents=[BASE])
+    commit = make_commit(pr.head.sha, "Update dependency")
     commit.author.id = pr_self_review.RENOVATE_ID
     commit.committer.id = pr_self_review.GITHUB_WEB_FLOW_ID
     commit.commit.verification.verified = True
+    pr.get_commits.side_effect = None
     pr.get_commits.return_value = [commit]
     return commit
 
@@ -324,7 +333,7 @@ def test_renovate_updates_existing_pending_checks(prompt):
         "mixed",
     ],
 )
-def test_only_verified_renovate_changes_are_exempt(prompt, case):
+def test_only_verified_renovate_changes_are_exempt(prompt, case, monkeypatch):
     pr = prompt.pr
     commit = renovate(pr)
     if case == "other_bot":
@@ -343,11 +352,15 @@ def test_only_verified_renovate_changes_are_exempt(prompt, case):
         commit.sha = BASE
     elif case == "mixed":
         pr.commits = 2
-        pr.get_commits.return_value.insert(0, Mock(author=Mock(id=55)))
-    assert pr_security.prepare_review(REPO, 5, 9)
-    assert (
-        prompt.checks[1].conclusion == prompt.checks[2].conclusion == "action_required"
+        pr.get_commits.return_value.insert(0, make_commit("f" * 40))
+    monkeypatch.setattr(
+        pr_human_prompt,
+        "git_messages",
+        lambda *args: [(pr.head.sha, "Update dependency")] * pr.commits,
     )
+    assert pr_security.prepare_review(REPO, 5, 9)
+    assert prompt.checks[1].conclusion == "failure"
+    assert prompt.checks[2].conclusion == "action_required"
 
 
 def test_human_push_to_renovate_branch_requires_both_checks(prompt):
@@ -358,9 +371,8 @@ def test_human_push_to_renovate_branch_requires_both_checks(prompt):
     assert pr_security.refresh_requested_checks(
         "pull_request", event("synchronize", commit.sha)
     )
-    assert (
-        prompt.checks[3].conclusion == prompt.checks[4].conclusion == "action_required"
-    )
+    assert prompt.checks[3].conclusion == "failure"
+    assert prompt.checks[4].conclusion == "action_required"
 
 
 def test_self_review_label_tracks_current_head_independently(prompt):
@@ -439,6 +451,115 @@ def peer_review(pr):
             state="APPROVED",
         )
     ]
+
+
+def test_missing_prompts_are_reported_together_before_requesting_review(prompt):
+    pr = prompt.pr
+    pr.get_commits.side_effect = None
+    pr.get_commits.return_value = [
+        make_commit("1" * 40, "Human Prompt: only in subject"),
+        make_commit("2" * 40, "Title\n\nDetails\nHuman Prompt: 첫 줄\n둘째 줄"),
+        make_commit("3" * 40, "Title\n\nHuman Prompt:  \n\t"),
+        make_commit("4" * 40, "Title\r\n\r\nHuman Prompt:\r\n작업 요청"),
+        make_commit(HEAD, "Title\n\nMissing Human Prompt: inline"),
+    ]
+    pr.commits = len(pr.get_commits.return_value)
+    assert pr_security.refresh_requested_checks("pull_request", event("opened"))
+    check = prompt.checks[1]
+    assert check.conclusion == "failure"
+    assert check.output.title == "❌ Human Prompt 누락"
+    assert check.output.summary.startswith("대상 커밋: 1111111, 3333333, bbbbbbb\n")
+    assert "모든 ai 파일이 중앙을 기준점으로 삼도록 통일해줘." in check.output.summary
+    assert prompt.repo.create_check_run.call_args_list[0].kwargs["actions"] == []
+    assert pr_security.prepare_review(REPO, 5, 9, comment_id=44, actor="dev")
+    prompt.comment.create_reaction.assert_called_once_with("-1")
+    check.edit.assert_not_called()
+    pr.head.sha = "d" * 40
+    pr.get_commits.return_value = [make_commit(pr.head.sha)]
+    pr.commits = 1
+    assert pr_security.refresh_requested_checks(
+        "pull_request", event("synchronize", pr.head.sha)
+    )
+    assert prompt.checks[3].output.title == pr_security.REQUEST_TITLE
+
+
+def test_all_commits_beyond_the_pr_api_limit_are_checked(prompt, monkeypatch):
+    pr = prompt.pr
+    messages = [(f"{i:07x}" + "0" * 33, "No prompt") for i in range(7000)]
+    messages.append((HEAD, "Missing as well"))
+    pr.commits = len(messages)
+    monkeypatch.setattr(pr_human_prompt, "git_messages", lambda *args: messages)
+    assert pr_security.prepare_review(REPO, 5, 9)
+    pr.get_commits.assert_not_called()
+    output = prompt.checks[1].output
+    assert len(output.summary.encode()) < 65536
+    assert output.summary.splitlines()[0] == "대상 커밋: " + ", ".join(
+        sha[:7] for sha, _ in messages[:-1]
+    )
+    assert output.text == f"대상 커밋 (계속): {HEAD[:7]}"
+
+
+@pytest.mark.parametrize("command", ["deploy", "review"])
+def test_missing_prompt_blocks_queued_work_even_with_approval(gate, command):
+    peer_review(gate.pr)
+    gate.pr.get_commits.side_effect = lambda: [make_commit(HEAD, "Missing")]
+    pr_security.enqueue(REPO, 5, BASE, HEAD, 9, 45, command)
+    assert pr_security.work_once()
+    assert gate.checks[1].conclusion == "failure"
+    assert gate.checks[1].output.title == pr_human_prompt.TITLE
+    assert not pr_security.refresh_requested_checks("pull_request_review", event())
+    assert not pr_security.work_once()
+    gate.model.assert_not_called()
+    gate.deploy.assert_not_called()
+
+
+@pytest.mark.parametrize("command", ["review", "deploy"])
+def test_missing_prompt_after_base_change_preserves_peer_requirement(gate, command):
+    from service.pr_security_review import CommitSecurityReview
+
+    if command == "review":
+        assert pr_security.prepare_review(REPO, 5, 9, comment_id=45, actor="dev")
+    else:
+        pr_security.enqueue(REPO, 5, BASE, HEAD, 9, 45, "deploy")
+    assert pr_security.work_once()
+    held = gate.checks[1]
+    assert held.output.title == pr_security.NEEDS_PEER
+
+    gate.pr.base.sha = "c" * 40
+    if command == "deploy":
+        gate.pr.base.ref = "release"
+    gate.pr.commits = 2
+    gate.pr.get_commits.side_effect = lambda: [
+        make_commit("d" * 40, "Missing"),
+        make_commit(HEAD),
+    ]
+    edited = {**event("edited"), "changes": {"base": {}}}
+    assert pr_security.refresh_requested_checks("pull_request", edited)
+    assert pr_security.work_once()
+    assert any(
+        check.conclusion == "failure" and check.output.title == pr_human_prompt.TITLE
+        for check in gate.checks.values()
+    )
+    gate.model.assert_called_once()
+    gate.deploy.assert_not_called()
+
+    gate.pr.base.ref = "main"
+    gate.pr.base.sha = BASE
+    gate.pr.commits = 1
+    gate.pr.get_commits.side_effect = lambda: [make_commit(HEAD)]
+    pr_security.refresh_requested_checks("pull_request", edited)
+    gate.model.return_value = CommitSecurityReview(
+        head_sha=HEAD, verdict="pass", summary="Access remains limited."
+    )
+    pr_security.enqueue(REPO, 5, BASE, HEAD, 9, 46, "deploy")
+    assert pr_security.work_once()
+    gate.deploy.assert_not_called()
+    assert held.output.title == pr_security.NEEDS_PEER
+    assert gate.checks[len(gate.checks)].output.title == pr_security.NEEDS_PEER
+    peer_review(gate.pr)
+    assert pr_security.refresh_requested_checks("pull_request_review", event())
+    assert pr_security.work_once()
+    gate.deploy.assert_called_once()
 
 
 def test_held_deploy_resumes_only_after_current_peer_approval(gate):

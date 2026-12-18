@@ -13,7 +13,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from github import GithubException
 
-from app import github_deploy
+from app import github_deploy, pr_human_prompt
 
 
 @pytest.fixture
@@ -287,6 +287,26 @@ def git_repository(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
     monkeypatch.setattr(github_deploy.subprocess, "run", local_remote)
     return work, git, base
+
+
+def test_prompt_after_api_truncation_uses_git_messages(git_repository):
+    work, git, base = git_repository
+    message = "Assets\n\n" + "a" * 66000 + "\nHuman Prompt: 수정해줘"
+    (work / "message").write_text(message, encoding="utf-8")
+    git("commit", "--allow-empty", "-F", "message")
+    git("commit", "--allow-empty", "-m", "Missing")
+    head = git("rev-parse", "HEAD")
+    git("push", "origin", "HEAD:refs/pull/7/head")
+    pr = Mock(commits=2)
+    pr.base.sha = base
+    pr.head.sha = head
+    long_commit = Mock(sha=git("rev-parse", "HEAD~1"))
+    long_commit.commit.message = message[:65536]
+    missing = Mock(sha=head)
+    missing.commit.message = "Missing"
+    pr.get_commits.return_value = [long_commit, missing]
+    failure = pr_human_prompt.failure("team-monolith-product/example", pr, "app-token")
+    assert failure["summary"].startswith(f"대상 커밋: {head[:7]}\n")
 
 
 def test_real_merge_preserves_main_and_creates_no_ff_commit(git_repository):
