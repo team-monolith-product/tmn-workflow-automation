@@ -141,7 +141,7 @@ def reply_team_scrum_tasks(
             for msg in thread_messages:
                 print(f"  └─ {msg}")
         else:
-            print(f"  └─ (진행 중인 태스크 없음)")
+            print("  └─ (진행 중인 태스크 없음)")
         return
 
     # 9시 스크럼 스레드 ts 찾기

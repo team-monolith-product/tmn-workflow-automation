@@ -22,7 +22,7 @@ class TestRedashIntegration:
         """대시보드 목록 조회 integration 테스트"""
         try:
             result = await redash.list_dashboards()
-            print(f"\n대시보드 목록 조회 성공!")
+            print("\n대시보드 목록 조회 성공!")
             print(f"결과 키: {result.keys()}")
 
             if "results" in result:
@@ -42,7 +42,7 @@ class TestRedashIntegration:
         try:
             # 빈 검색어로 전체 쿼리 조회
             result = await redash.search_queries(query="", page=1, page_size=5)
-            print(f"\n쿼리 검색 성공!")
+            print("\n쿼리 검색 성공!")
             print(f"결과 키: {result.keys()}")
 
             if "results" in result:
@@ -66,7 +66,7 @@ class TestAthenaIntegration:
         """Athena 클라이언트 생성 integration 테스트"""
         try:
             client = athena.get_athena_client()
-            print(f"\nAthena 클라이언트 생성 성공!")
+            print("\nAthena 클라이언트 생성 성공!")
             print(f"클라이언트 타입: {type(client)}")
             print(f"서비스 이름: {client._service_model.service_name}")
 
@@ -90,7 +90,7 @@ class TestAthenaIntegration:
             print(f"\n쿼리 실행 시작: {query}")
             result = await athena.execute_and_wait(query, database, max_wait_seconds=30)
 
-            print(f"쿼리 실행 완료!")
+            print("쿼리 실행 완료!")
             print(f"결과 키: {result.keys()}")
 
             assert "ResultSet" in result

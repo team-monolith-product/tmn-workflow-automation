@@ -956,7 +956,7 @@ def _send_schedule_alert(
     if dry_run:
         print(f"[dry-run] 메인 메시지 (채널: {channel_id}):")
         print(main_message)
-        print(f"[dry-run] 스레드 메시지:")
+        print("[dry-run] 스레드 메시지:")
         print(thread_message)
         print("-" * 50)
     else:

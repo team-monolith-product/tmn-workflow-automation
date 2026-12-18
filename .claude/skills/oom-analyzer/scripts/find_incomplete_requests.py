@@ -145,7 +145,7 @@ def main():
 
     print(f"Stream Last Event: {end_time.isoformat()}")
     print(f"Analysis window: {start_time.isoformat()} to {end_time.isoformat()}")
-    print(f"Fetching logs from CloudWatch...")
+    print("Fetching logs from CloudWatch...")
     print()
 
     # Fetch logs
@@ -246,7 +246,7 @@ def main():
             print(f"  IPs: {', '.join(unique_ips[:5])}")
             if len(unique_ips) > 5:
                 print(f"       ... and {len(unique_ips) - 5} more IPs")
-            print(f"  Request IDs:")
+            print("  Request IDs:")
             for req in reqs[:3]:
                 print(f"    - {req['request_id']} at {req['timestamp']}")
             if len(reqs) > 3:

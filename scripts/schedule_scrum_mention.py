@@ -99,7 +99,7 @@ def main():
                     thread_ts=thread_ts,
                     text=reply_text,
                 )
-                print(f"  -> 발송 완료")
+                print("  -> 발송 완료")
 
         print("\n=== 스크럼 멘션 스케줄러 완료 ===")
 

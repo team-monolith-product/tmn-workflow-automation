@@ -209,7 +209,7 @@ def restore_task_relations(notion: NotionClient, backup_file: str):
                 page_id=task_id,
                 properties={"프로젝트": {"relation": original_relations}},
             )
-            print(f"  ✓ 복원 완료")
+            print("  ✓ 복원 완료")
         except Exception as e:
             print(f"  ✗ 오류: {e}")
 
@@ -494,7 +494,7 @@ def migrate_quarterly_projects(
     )
 
     # Step 4: 연결된 작업 조회
-    print(f"\nStep 4: 프로젝트에 연결된 작업 조회...")
+    print("\nStep 4: 프로젝트에 연결된 작업 조회...")
     query_project_ids = list(project_mapping.keys())
     if not dry_run:
         query_project_ids.extend(list(project_mapping.values()))
@@ -503,7 +503,7 @@ def migrate_quarterly_projects(
     print(f"  → 발견: {len(tasks)}개 작업")
 
     # Step 5: 작업 관계 업데이트 계획
-    print(f"\nStep 5: 작업 관계 업데이트 계획 생성...")
+    print("\nStep 5: 작업 관계 업데이트 계획 생성...")
     all_updates = []
     for old_id, new_id in project_mapping.items():
         updates = calculate_task_relation_updates(tasks, old_id, new_id)
@@ -513,7 +513,7 @@ def migrate_quarterly_projects(
 
     # Step 6: 작업 관계 업데이트 적용
     if all_updates:
-        print(f"\nStep 6: 작업 관계 업데이트 적용...")
+        print("\nStep 6: 작업 관계 업데이트 적용...")
         apply_task_relation_updates(notion, all_updates, dry_run)
 
     # Step 7: 구 분기 프로젝트 상태 업데이트
