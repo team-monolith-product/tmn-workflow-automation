@@ -15,7 +15,8 @@ content_hash 비교로 재전송이 무해하기 때문이고, app.event_dedup�
 """
 
 import asyncio
-from typing import Any, Awaitable, Callable
+from collections.abc import Awaitable, Callable
+from typing import Any
 
 from langchain_core.tools import tool
 from slack_sdk.web.async_client import AsyncWebClient

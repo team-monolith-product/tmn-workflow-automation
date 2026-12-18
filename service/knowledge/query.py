@@ -1,7 +1,8 @@
 import json
 import time
+from collections.abc import Iterable
 from datetime import date, datetime
-from typing import Any, Iterable
+from typing import Any
 
 import psycopg
 
