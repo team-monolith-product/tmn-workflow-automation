@@ -4,6 +4,8 @@
 네트워크·LLM 은 모킹/모듈 경계에서 차단하고 순수 변환 로직을 검증한다.
 """
 
+from types import SimpleNamespace
+
 import requests
 
 from service.edu_bid import evaluate, stages
@@ -171,13 +173,14 @@ def test_triage_no_match():
 
 
 class _KN:
-    weights = {
-        "reuse": 0.4,
-        "winnability": 0.3,
-        "value": 0.2,
-        "performance_building": 0.1,
-    }
-    thresholds = {"recommend": 70, "review": 50}
+    def __init__(self):
+        self.weights = {
+            "reuse": 0.4,
+            "winnability": 0.3,
+            "value": 0.2,
+            "performance_building": 0.1,
+        }
+        self.thresholds = {"recommend": 70, "review": 50}
 
 
 def _eval(reuse, winnability, value, performance_building, **over) -> EvalOut:
@@ -374,6 +377,14 @@ def test_classify_work_type():
 # --- sources 캐시 (S0) ---
 
 
+def _g2b(*kinds: str) -> SimpleNamespace:
+    return SimpleNamespace(
+        enabled_sources=[
+            {"adapter": "g2b", "kind": kind, "id": f"g2b_{kind}"} for kind in kinds
+        ]
+    )
+
+
 def test_collect_caches_raw_per_window(monkeypatch, tmp_path):
     from service.edu_bid import sources
 
@@ -386,12 +397,9 @@ def test_collect_caches_raw_per_window(monkeypatch, tmp_path):
 
     monkeypatch.setattr(sources, "_paginate", fake_paginate)
 
-    class _KnSrc:
-        enabled_sources = [{"adapter": "g2b", "kind": "servc", "id": "g2b_servc"}]
-
     win = ("202605290000", "202605292359")
-    first = sources.collect(_KnSrc(), win)
-    second = sources.collect(_KnSrc(), win)  # 캐시 적중 → API 미호출
+    first = sources.collect(_g2b("servc"), win)
+    second = sources.collect(_g2b("servc"), win)  # 캐시 적중 → API 미호출
     assert calls["n"] == 1  # 두 번째는 캐시
     assert first[0].title == second[0].title == "코딩교육 플랫폼"
 
@@ -413,14 +421,8 @@ def test_collect_isolates_source_failure(monkeypatch, tmp_path):
 
     monkeypatch.setattr(sources, "_paginate", flaky_paginate)
 
-    class _KnSrc:
-        enabled_sources = [
-            {"adapter": "g2b", "kind": "servc", "id": "g2b_servc"},
-            {"adapter": "g2b", "kind": "thng", "id": "g2b_thng"},
-        ]
-
     win = ("202605290000", "202605292359")
-    out = sources.collect(_KnSrc(), win)
+    out = sources.collect(_g2b("servc", "thng"), win)
     assert len(out) == 1 and out[0].title == "코딩교육 플랫폼"  # 실패 소스만 빠짐
     assert len(captured) == 1 and isinstance(captured[0], requests.HTTPError)
 

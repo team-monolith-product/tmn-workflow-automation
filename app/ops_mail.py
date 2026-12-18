@@ -510,7 +510,7 @@ def register_ops_mail_handlers(app, revise=None):
                 await _send_one(draft, recipient, attachments, channel, user)
             except _Stopped as stopped:
                 await _stop(client, channel, ts, draft, sent, stopped.problem)
-                raise stopped.__cause__
+                raise stopped.__cause__ from None
             if (sent + 1) % PROGRESS_EVERY == 0 and sent + 1 < total:
                 await _note(client, channel, ts, _sending(sent + 1, total))
 

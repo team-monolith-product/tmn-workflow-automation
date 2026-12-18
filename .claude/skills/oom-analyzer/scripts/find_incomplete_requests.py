@@ -62,19 +62,23 @@ def parse_log_message(line):
     """Parse Rails log message from CloudWatch JSON format"""
     try:
         data = json.loads(line)
-        log_text = data.get("log", "")
-
-        # Extract timestamp
-        timestamp_match = re.match(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})", log_text)
-        timestamp = timestamp_match.group(1) if timestamp_match else None
-
-        # Extract the actual Rails log
-        match = re.search(r"INFO -- : (.*)", log_text)
-        if match:
-            return {"log": match.group(1), "timestamp": timestamp}
+    except (json.JSONDecodeError, UnicodeDecodeError, TypeError):
         return None
-    except:
+    if not isinstance(data, dict):
         return None
+    log_text = data.get("log", "")
+    if not isinstance(log_text, str):
+        return None
+
+    # Extract timestamp
+    timestamp_match = re.match(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})", log_text)
+    timestamp = timestamp_match.group(1) if timestamp_match else None
+
+    # Extract the actual Rails log
+    match = re.search(r"INFO -- : (.*)", log_text)
+    if match:
+        return {"log": match.group(1), "timestamp": timestamp}
+    return None
 
 
 def extract_request_id(log_line):

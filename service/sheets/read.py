@@ -310,4 +310,4 @@ def read_sheet(
         want = list(columns or [])
     header, rows = pick(values, want)
     # pick 이 돌려주는 머리행에는 중복이 없습니다. 그래야 여기서 열이 안 지워집니다.
-    return [dict(zip(header, row)) for row in rows]
+    return [dict(zip(header, row, strict=True)) for row in rows]
