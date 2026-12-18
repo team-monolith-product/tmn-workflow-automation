@@ -27,7 +27,7 @@ def execute_athena_query(
     client, query, database=ATHENA_DATABASE, output_location=ATHENA_OUTPUT_LOCATION
 ):
     """Execute Athena query and wait for results"""
-    print(f"Executing query...")
+    print("Executing query...")
     print(f"Query: {query[:200]}..." if len(query) > 200 else f"Query: {query}")
     print()
 
@@ -65,7 +65,7 @@ def execute_athena_query(
         print(f"Query failed: {reason}", file=sys.stderr)
         return None
 
-    print(f"Query completed successfully!")
+    print("Query completed successfully!")
     return query_execution_id
 
 
@@ -171,7 +171,7 @@ def main():
     query_execution_id = execute_athena_query(client, query)
 
     if not query_execution_id:
-        print(f"Failed to execute query", file=sys.stderr)
+        print("Failed to execute query", file=sys.stderr)
         return 1
 
     # Get results
@@ -214,12 +214,12 @@ def main():
         ]
 
         if received_sizes:
-            print(f"  Received bytes (Request Payload):")
+            print("  Received bytes (Request Payload):")
             print(f"    Max: {max(received_sizes):,} bytes")
             print(f"    Avg: {sum(received_sizes) // len(received_sizes):,} bytes")
 
         if sent_sizes:
-            print(f"  Sent bytes (Response Payload):")
+            print("  Sent bytes (Response Payload):")
             print(f"    Max: {max(sent_sizes):,} bytes")
             print(f"    Avg: {sum(sent_sizes) // len(sent_sizes):,} bytes")
 

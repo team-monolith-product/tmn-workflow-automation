@@ -469,7 +469,7 @@ async def handle_webhook(
 
         return WebhookResponse(
             status="success",
-            message=f"PR이 성공적으로 생성되었습니다",
+            message="PR이 성공적으로 생성되었습니다",
             pr_url=pr_url,
             task_id=task_id,
         )

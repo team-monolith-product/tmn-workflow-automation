@@ -1,4 +1,4 @@
 target-version = "py314"
 
 [lint]
-select = ["F401", "F821"]
+select = ["F401", "F541", "F821"]
