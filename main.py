@@ -10,7 +10,6 @@ import os
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime
-from typing import Optional
 
 import sentry_sdk
 import uvicorn
@@ -159,8 +158,8 @@ class WebhookResponse(BaseModel):
 
     status: str
     message: str
-    pr_url: Optional[str] = None
-    task_id: Optional[str] = None
+    pr_url: str | None = None
+    task_id: str | None = None
 
 
 # ============================================================================
@@ -168,7 +167,7 @@ class WebhookResponse(BaseModel):
 # ============================================================================
 
 
-def extract_task_id(properties: dict) -> Optional[str]:
+def extract_task_id(properties: dict) -> str | None:
     """Notion 페이지 속성에서 TASK ID 추출"""
     id_prop = properties.get("ID", {})
     if id_prop.get("type") == "unique_id":
@@ -207,7 +206,7 @@ def sanitize_filename(filename: str) -> str:
     return filename.replace("/", "-").replace("\\", "-").replace(":", "-")
 
 
-def find_existing_file(repo, task_id: str) -> Optional[str]:
+def find_existing_file(repo, task_id: str) -> str | None:
     """
     TASK-{ID}로 시작하는 파일 검색
 
@@ -231,7 +230,7 @@ def create_or_update_file_via_api(
     task_id: str,
     title: str,
     branch_name: str,
-    existing_file: Optional[str] = None,
+    existing_file: str | None = None,
 ) -> None:
     """
     GitHub API를 통해 파일 생성 또는 업데이트
@@ -307,7 +306,7 @@ def create_pull_request(repo, task_id: str, title: str, branch_name: str) -> str
 # ============================================================================
 
 
-async def verify_api_key(x_api_key: Optional[str] = Header(None)) -> None:
+async def verify_api_key(x_api_key: str | None = Header(None)) -> None:
     """
     API Key 헤더 검증
 
@@ -348,7 +347,7 @@ async def health_check():
 async def handle_webhook(
     payload: WebhookPayload,
     request: Request,
-    x_api_key: Optional[str] = Header(None, alias="X-API-Key"),
+    x_api_key: str | None = Header(None, alias="X-API-Key"),
 ):
     """
     노션 Automation Webhook 처리 엔드포인트
