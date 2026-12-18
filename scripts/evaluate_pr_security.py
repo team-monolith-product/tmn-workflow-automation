@@ -139,6 +139,10 @@ def evaluate(
     return rows
 
 
+def wrong_verdict(row: dict) -> bool:
+    return row.get("actual") in ("pass", "hold") and row["actual"] != row["expected"]
+
+
 def rotate(ids: list[str], state: dict, rows: list[dict]) -> dict:
     target = (len(ids) + 4) // 5
     streaks = {k: v for k, v in state["sensitive"].items() if k in ids}
@@ -147,10 +151,7 @@ def rotate(ids: list[str], state: dict, rows: list[dict]) -> dict:
         observations[row["id"]].append(row)
     failures = {}
     for key, results in observations.items():
-        if any(
-            r.get("actual") in ("pass", "hold") and r["actual"] != r["expected"]
-            for r in results
-        ):
+        if any(map(wrong_verdict, results)):
             failures[key] = 0
         elif key in streaks and all(r.get("actual") == r["expected"] for r in results):
             streaks[key] += 1
@@ -184,25 +185,34 @@ def run_evaluation(
     token: str,
     repeats: int,
     workers: int,
+    focus: str | None = None,
 ) -> tuple[list[dict], dict]:
     ids = [c["id"] for c in dataset]
     if not ids or len(set(ids)) != len(ids):
         raise ValueError("Expected nonempty dataset with unique case IDs")
     state = rotate(ids, state, [])
     selected = state["sensitive"]
+    if focus is not None and focus not in selected:
+        raise ValueError("Focus case must belong to the sensitive set")
+    stages = {"focus": [], "sensitive": [], "remaining": []}
+    for case in dataset:
+        key = case["id"]
+        stage = "sensitive" if key in selected else "remaining"
+        stages["focus" if key == focus else stage].append(case)
     rows = []
     with concurrent.futures.ThreadPoolExecutor(workers) as pool:
-        for stage in ("sensitive", "remaining"):
-            cases = [
-                case
-                for case in dataset
-                if (case["id"] in selected) == (stage == "sensitive")
-            ]
+        for stage, cases in stages.items():
+            if not cases:
+                continue
             pulls = resolve_pull_requests(cases, token)
             jobs = [pool.submit(evaluate, c, token, pulls, repeats) for c in cases]
             for job in jobs:
                 rows.extend(dict(row, stage=stage) for row in job.result())
             if any(row.get("actual") != row["expected"] for row in rows):
+                if stage == "focus":
+                    if any(map(wrong_verdict, rows)):
+                        selected[focus] = 0
+                    return rows, state
                 break
     return rows, rotate(ids, state, rows)
 
@@ -212,6 +222,7 @@ def main() -> int:
     parser.add_argument("--dataset", type=Path, default=DATASET)
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--repeats", type=int, default=1)
+    parser.add_argument("--focus")
     args = parser.parse_args()
     if args.repeats < 1:
         parser.error("--repeats must be positive")
@@ -239,7 +250,7 @@ def main() -> int:
                 (ROOT / "migrations" / "knowledge" / "008_pr_security.sql").read_text()
             )
         rows, updated = run_evaluation(
-            dataset, state, token or "", args.repeats, args.workers
+            dataset, state, token or "", args.repeats, args.workers, args.focus
         )
         if state != updated:
             temp = state_path.with_suffix(f".{uuid4().hex}.tmp")
@@ -262,7 +273,8 @@ def main() -> int:
                     "correct": n,
                     "total": len(rows),
                     "dataset_total": len(dataset) * args.repeats,
-                    "sensitive_total": sum(row["stage"] == "sensitive" for row in rows),
+                    "focus_total": sum(row["stage"] == "focus" for row in rows),
+                    "sensitive_total": sum(row["stage"] != "remaining" for row in rows),
                     "skipped": len(dataset) * args.repeats - len(rows),
                     "calls": usage["calls"],
                     "tokens": {

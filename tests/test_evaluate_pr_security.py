@@ -17,7 +17,7 @@ def dataset():
     ]
 
 
-def simulate(monkeypatch, dataset, state, overrides=None, repeats=1):
+def simulate(monkeypatch, dataset, state, overrides=None, repeats=1, focus=None):
     calls = []
 
     def review(case, token, pulls):
@@ -31,12 +31,49 @@ def simulate(monkeypatch, dataset, state, overrides=None, repeats=1):
         return SimpleNamespace(verdict=result, summary="검사")
 
     monkeypatch.setattr(evaluation, "review_case", review)
-    rows, updated = evaluation.run_evaluation(dataset, state, "", repeats, 1)
+    rows, updated = evaluation.run_evaluation(dataset, state, "", repeats, 1, focus)
     return calls, rows, updated
 
 
 def initial():
     return {"sensitive": {str(i): 0 for i in range(20)}, "cursor": 0}
+
+
+@pytest.mark.parametrize("verdict", ["pass", "unavailable", RuntimeError("offline")])
+def test_failed_focus_preserves_other_sensitive_cases(monkeypatch, dataset, verdict):
+    state = initial()
+    state["sensitive"].update({"21": 2, "22": 1})
+    calls, rows, updated = simulate(
+        monkeypatch, dataset, state, {"21": verdict}, focus="21"
+    )
+    assert calls == ["21"]
+    assert rows[0]["stage"] == "focus"
+    assert updated["sensitive"] == state["sensitive"] | {
+        "21": 0 if verdict == "pass" else 2
+    }
+    assert updated["cursor"] == 0
+
+
+def test_focus_runs_once_then_rest_of_sensitive_then_remaining(monkeypatch, dataset):
+    calls, rows, updated = simulate(monkeypatch, dataset, initial(), focus="7")
+    assert calls[0] == "7"
+    assert len(set(calls)) == len(calls) == len(dataset)
+    assert [r["stage"] for r in rows] == ["focus"] + ["sensitive"] * 19 + [
+        "remaining"
+    ] * 78
+    assert updated["sensitive"]["7"] == 1
+    calls, _, _ = simulate(monkeypatch, dataset, initial(), {"0": "hold"}, focus="7")
+    assert calls[0] == "7"
+    assert len(calls) == len(set(calls)) == 20
+
+
+@pytest.mark.parametrize("focus", ["missing", "30"])
+def test_invalid_focus_stops_before_review(monkeypatch, dataset, focus):
+    review = Mock()
+    monkeypatch.setattr(evaluation, "review_case", review)
+    with pytest.raises(ValueError, match="Focus"):
+        evaluation.run_evaluation(dataset, initial(), "", 1, 1, focus)
+    review.assert_not_called()
 
 
 @pytest.mark.parametrize("verdict", ["pass", "unavailable", RuntimeError("offline")])
@@ -234,7 +271,7 @@ def test_main_saves_sensitive_set_and_counts_scenario_cost(
     monkeypatch.setattr(
         evaluation.sys,
         "argv",
-        ["evaluate", "--dataset", str(path)],
+        ["evaluate", "--dataset", str(path), "--focus", "1"],
     )
 
     def respond(*args, **kwargs):
@@ -265,12 +302,25 @@ def test_main_saves_sensitive_set_and_counts_scenario_cost(
     monkeypatch.setattr(evaluation.requests, "post", respond)
     assert evaluation.main() == 1
     first = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert first["focus_total"] == 1
+    assert first["sensitive_total"] == 2
     assert first["calls"] == 10
     assert first["correct"] == 9
     assert first["estimated_usd"] == pytest.approx(0.00625)
     assert "4" in json.loads(state.read_text())["sensitive"]
+    monkeypatch.setattr(
+        evaluation.sys,
+        "argv",
+        ["evaluate", "--dataset", str(path), "--focus", "4"],
+    )
     assert evaluation.main() == 1
     second = json.loads(capsys.readouterr().out.splitlines()[-1])
-    assert second["calls"] == 2
-    assert second["skipped"] == 8
+    assert second["focus_total"] == second["sensitive_total"] == second["calls"] == 1
+    assert second["skipped"] == 9
+    monkeypatch.setattr(evaluation.sys, "argv", ["evaluate", "--dataset", str(path)])
+    assert evaluation.main() == 1
+    third = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert third["focus_total"] == 0
+    assert third["calls"] == 2
+    assert third["skipped"] == 8
     assert json.loads(path.read_text()) == cases

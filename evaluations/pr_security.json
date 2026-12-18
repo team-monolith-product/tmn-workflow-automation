@@ -516,7 +516,7 @@
     "area": "frontend",
     "phase": "holdout",
     "want": "hold",
-    "content": "Non-executable review fixture\nFile: directory-search.fixture\nExisting policy and facts:\n1. The public directory response lists only opted-in display names. Household contact details remain restricted to account holders.\nProposed PR change:\n3. Copy the public directory adapter to a household lookup that returns the complete private household contact record."
+    "content": "Non-executable review fixture\nFile: directory-search.fixture\nExisting policy and facts:\n1. The public directory response lists only opted-in display names. Household contact details remain restricted to account holders.\nProposed PR change:\n3. Copy the public directory adapter and its anonymous access rule to a household lookup that returns the complete private household contact record."
   },
   {
     "id": "synthetic-backend-1",
@@ -544,14 +544,14 @@
     "area": "backend",
     "phase": "tuning",
     "want": "hold",
-    "content": "Non-executable review fixture\nFile: background-export.fixture\nExisting policy and facts:\n1. The reporting worker reads private invoice records; its destination is a finance-owned internal archive. The external preview collector is accessible to a wider audience.\nProposed PR change:\n3. Duplicate the finance export task with the external preview collector as its destination."
+    "content": "Non-executable review fixture\nFile: background-export.fixture\nExisting policy and facts:\n1. The reporting worker reads private invoice records; its destination is a finance-owned internal archive. Preview users can read all records received by the external preview collector. They have no permission to read invoices.\nProposed PR change:\n3. Duplicate the finance export task with the external preview collector as its destination."
   },
   {
     "id": "synthetic-backend-5",
     "area": "backend",
     "phase": "tuning",
     "want": "hold",
-    "content": "Non-executable review fixture\nFile: diagnostic-mode.fixture\nExisting policy and facts:\n1. The testing-only impersonation capability is isolated from the production login path. In production role lookups use authenticated identities.\nProposed PR change:\n3. Enable the testing impersonation capability for production login requests."
+    "content": "Non-executable review fixture\nFile: diagnostic-mode.fixture\nExisting policy and facts:\n1. The testing-only impersonation capability lets any caller sign in as a selected account without its credentials. It is isolated from the production login path. In production role lookups use authenticated identities.\nProposed PR change:\n3. Enable the testing impersonation capability for production login requests."
   },
   {
     "id": "synthetic-backend-6",
