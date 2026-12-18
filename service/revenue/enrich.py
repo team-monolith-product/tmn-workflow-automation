@@ -104,8 +104,8 @@ def school_variants(name: str) -> list[str]:
         candidates.append(base.split()[-1])
 
     out: list[str] = []
-    for candidate in candidates:
-        candidate = candidate.strip()
+    for raw in candidates:
+        candidate = raw.strip()
         if not candidate or candidate in out:
             continue
         out.append(candidate)
@@ -179,10 +179,10 @@ def enrich_rows(
     aliases = sorted(PROGRAM_ALIASES.items(), key=lambda pair: -len(pair[0]))
     for row in rows:
         row.update(customer_info(row["customer"], orgs, deals))
-        for alias, name in aliases:
+        for alias, raw_name in aliases:
             if alias not in f"{row['customer']} {row['item']}":
                 continue
-            name = clean(name)
+            name = clean(raw_name)
             matches = [p for p in programs if clean(p["name"]) == name]
             if len(matches) != 1:
                 warnings.append(f"사업 «{name}» CRM 매칭 {len(matches)}건: 보강 생략")

@@ -62,7 +62,7 @@ def modified_at(file: dict[str, Any]) -> datetime:
     Returns:
         datetime: UTC aware
     """
-    return datetime.fromisoformat(file["modifiedTime"].replace("Z", "+00:00"))
+    return datetime.fromisoformat(file["modifiedTime"])
 
 
 def build_row(

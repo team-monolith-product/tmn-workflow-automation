@@ -182,10 +182,9 @@ def get_rulesets(org_name: str, repo_name: str) -> list[dict]:
 
     if response.status_code == 200:
         return response.json()
-    elif response.status_code == 404:
+    if response.status_code == 404:
         return []
-    else:
-        response.raise_for_status()
+    response.raise_for_status()
     return []
 
 
@@ -362,16 +361,15 @@ def apply_repo_specific_rulesets(
     Returns:
         tuple: (성공 수, 오류 수)
     """
-    config = repo_config
-    if not config:
+    if not repo_config:
         print("\n[repo별 추가 Ruleset: 설정 없음]")
         return 0, 0
 
     success_count = 0
     error_count = 0
 
-    for repo_name, repo_config in config.items():
-        ruleset_files = repo_config.get("add", [])
+    for repo_name, config in repo_config.items():
+        ruleset_files = config.get("add", [])
         for ruleset_file in ruleset_files:
             try:
                 template = load_ruleset_template(ruleset_file)

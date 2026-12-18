@@ -19,7 +19,7 @@ def ruleset_setup(monkeypatch):
         }
         for repo in repos
     }
-    monkeypatch.setattr(add_ruleset, "get_github_client", lambda: object())
+    monkeypatch.setattr(add_ruleset, "get_github_client", object)
     monkeypatch.setattr(add_ruleset, "get_org_name", lambda: "test-org")
     monkeypatch.setattr(add_ruleset, "get_organization", lambda *args: object())
     monkeypatch.setattr(

@@ -88,7 +88,7 @@ async def wait_for_query_completion(
 
         if state == "SUCCEEDED":
             return status_info
-        elif state in ["FAILED", "CANCELLED"]:
+        if state in ["FAILED", "CANCELLED"]:
             reason = status_info["Status"].get("StateChangeReason", "Unknown reason")
             raise RuntimeError(f"Query {state}: {reason}")
 
