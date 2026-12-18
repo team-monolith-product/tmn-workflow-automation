@@ -11,14 +11,17 @@ class BudgetExhausted(RuntimeError):
 
 
 class ReviewBudget:
+    def __init__(self, *, sandbox: bool = True) -> None:
+        self.sandbox_cost = SANDBOX_NANODOLLARS if sandbox else 0
+
     def reserve_session(self) -> int:
         return self._reserve(
-            SANDBOX_SESSION_CENTS * NANODOLLARS_PER_CENT + SANDBOX_NANODOLLARS
+            SANDBOX_SESSION_CENTS * NANODOLLARS_PER_CENT + self.sandbox_cost
         )
 
     def settle_session(self, call: int, usage: dict | None) -> None:
         if usage is None:
-            self._settle(call, SANDBOX_NANODOLLARS, 0, 0, 0, 0, True)
+            self._settle(call, self.sandbox_cost, 0, 0, 0, 0, True)
             return
 
         details = usage["input_tokens_details"]
@@ -31,7 +34,7 @@ class ReviewBudget:
         billed = ordinary * 1000 + written * 1250 + cached * 50 + outputs * 5000
         self._settle(
             call,
-            (billed + 1) // 2 + SANDBOX_NANODOLLARS,
+            (billed + 1) // 2 + self.sandbox_cost,
             usage["input_tokens"],
             cached,
             written,
