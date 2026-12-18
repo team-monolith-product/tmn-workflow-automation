@@ -494,7 +494,8 @@ async def remind_unconfirmed(client: AsyncWebClient) -> None:
 
 def _page_id(notion_url: str) -> str:
     """노션 페이지 URL 끝의 32자리 ID"""
-    return notion_url.split("?")[0].rstrip("/").split("-")[-1].split("/")[-1]
+    path = notion_url.partition("?")[0].rstrip("/")
+    return path.rpartition("-")[2].rpartition("/")[2]
 
 
 @dataclass

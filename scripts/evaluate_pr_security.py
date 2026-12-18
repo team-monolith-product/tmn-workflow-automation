@@ -13,8 +13,7 @@ import requests
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT := Path(__file__).resolve().parents[1]))
 
 from service import pr_security_review as security
 from service.db import connect

@@ -103,8 +103,10 @@ def render_rows(
         if length > char_limit:
             rendered = "\n".join(lines)[:char_limit]
             return (
-                f"{rendered}\n"
-                f"…{char_limit}자에서 잘렸습니다({row_count}행까지 읽음).",
+                (
+                    f"{rendered}\n"
+                    f"…{char_limit}자에서 잘렸습니다({row_count}행까지 읽음)."
+                ),
                 row_count,
                 True,
             )

@@ -12,14 +12,10 @@ from typing import Annotated
 import boto3
 from langchain_core.tools import tool
 
-SCRIPTS_PATH = (
-    Path(__file__).parent.parent.parent
-    / ".claude"
-    / "skills"
-    / "oom-analyzer"
-    / "scripts"
+sys.path.insert(
+    0,
+    str(Path(__file__).parents[2] / ".claude" / "skills" / "oom-analyzer" / "scripts"),
 )
-sys.path.insert(0, str(SCRIPTS_PATH))
 
 from find_incomplete_requests import (
     extract_request_id,

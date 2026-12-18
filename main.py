@@ -374,7 +374,7 @@ async def handle_webhook(
     # API Key 검증
     step_start = time.time()
     await verify_api_key(x_api_key)
-    logger.info(f"[1/7] API Key 검증 완료 (소요시간: {time.time() - step_start:.3f}초)")
+    logger.info("[1/7] API Key 검증 완료 (소요시간: %.3f초)", time.time() - step_start)
 
     try:
         # 무거운 동기 작업들을 별도 스레드에서 실행하여 이벤트 루프 블로킹 방지
@@ -384,7 +384,8 @@ async def handle_webhook(
         gh = await asyncio.to_thread(get_github_client)
         repo = await asyncio.to_thread(gh.get_repo, PLAN_MD_REPO)
         logger.info(
-            f"[2/7] GitHub 클라이언트 초기화 완료 (소요시간: {time.time() - step_start:.3f}초)"
+            "[2/7] GitHub 클라이언트 초기화 완료 (소요시간: %.3f초)",
+            time.time() - step_start,
         )
 
         # Notion 페이지 정보 추출
@@ -403,28 +404,36 @@ async def handle_webhook(
 
         title = extract_title(properties)
         logger.info(
-            f"[3/7] 페이지 정보 추출 완료 - Task ID: {task_id}, Title: {title} (소요시간: {time.time() - step_start:.3f}초)"
+            "[3/7] 페이지 정보 추출 완료 - Task ID: %s, Title: %s (소요시간: %.3f초)",
+            task_id,
+            title,
+            time.time() - step_start,
         )
 
         # 브랜치 이름 생성
         step_start = time.time()
         branch_name = create_branch_name(task_id)
         logger.info(
-            f"[4/7] 브랜치 이름 생성 완료: {branch_name} (소요시간: {time.time() - step_start:.3f}초)"
+            "[4/7] 브랜치 이름 생성 완료: %s (소요시간: %.3f초)",
+            branch_name,
+            time.time() - step_start,
         )
 
         # Notion → 마크다운 변환 (무거운 작업 - 별도 스레드에서 실행)
         step_start = time.time()
         markdown_content = await asyncio.to_thread(get_notion_markdown, page_id)
         logger.info(
-            f"[5/7] Notion → 마크다운 변환 완료 (소요시간: {time.time() - step_start:.3f}초)"
+            "[5/7] Notion → 마크다운 변환 완료 (소요시간: %.3f초)",
+            time.time() - step_start,
         )
 
         # 기존 파일 검색 (별도 스레드에서 실행)
         step_start = time.time()
         existing_file = await asyncio.to_thread(find_existing_file, repo, task_id)
         logger.info(
-            f"[6/7] 기존 파일 검색 완료 - 기존 파일: {existing_file or '없음'} (소요시간: {time.time() - step_start:.3f}초)"
+            "[6/7] 기존 파일 검색 완료 - 기존 파일: %s (소요시간: %.3f초)",
+            existing_file or "없음",
+            time.time() - step_start,
         )
 
         # 파일 경로 결정
@@ -445,7 +454,10 @@ async def handle_webhook(
         )
         action = "업데이트" if existing_file else "생성"
         logger.info(
-            f"[7/7] GitHub 파일 {action} 완료: {filename} (소요시간: {time.time() - step_start:.3f}초)"
+            "[7/7] GitHub 파일 %s 완료: %s (소요시간: %.3f초)",
+            action,
+            filename,
+            time.time() - step_start,
         )
 
         # PR 생성 (별도 스레드에서 실행)
@@ -454,11 +466,11 @@ async def handle_webhook(
             create_pull_request, repo, task_id, title, branch_name
         )
         logger.info(
-            f"PR 생성 완료: {pr_url} (소요시간: {time.time() - step_start:.3f}초)"
+            "PR 생성 완료: %s (소요시간: %.3f초)", pr_url, time.time() - step_start
         )
 
         total_time = time.time() - start_time
-        logger.info(f"웹훅 처리 완료 ✓ (총 소요시간: {total_time:.3f}초)")
+        logger.info("웹훅 처리 완료 ✓ (총 소요시간: %.3f초)", total_time)
         logger.info("=" * 80)
 
         return WebhookResponse(
@@ -470,8 +482,7 @@ async def handle_webhook(
 
     except GithubException as e:
         total_time = time.time() - start_time
-        logger.error(f"GitHub API 오류 발생 (총 소요시간: {total_time:.3f}초)")
-        logger.error(f"오류 상세: {e}")
+        logger.error("GitHub API 오류 발생 (총 소요시간: %.3f초) - %s", total_time, e)
         logger.info("=" * 80)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -479,8 +490,7 @@ async def handle_webhook(
         ) from e
     except Exception as e:
         total_time = time.time() - start_time
-        logger.error(f"Webhook 처리 실패 (총 소요시간: {total_time:.3f}초)")
-        logger.error(f"오류 상세: {e}", exc_info=True)
+        logger.exception("Webhook 처리 실패 (총 소요시간: %.3f초)", total_time)
         logger.info("=" * 80)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -517,7 +527,7 @@ async def root():
 @app.exception_handler(HTTPException)
 async def http_exception_handler(request: Request, exc: HTTPException):
     """HTTP 예외 핸들러"""
-    logger.warning(f"HTTP Exception: {exc.status_code} - {exc.detail}")
+    logger.warning("HTTP Exception: %s - %s", exc.status_code, exc.detail)
     return JSONResponse(
         status_code=exc.status_code,
         content={
@@ -531,7 +541,7 @@ async def http_exception_handler(request: Request, exc: HTTPException):
 async def general_exception_handler(request: Request, exc: Exception):
     """일반 예외 핸들러"""
     # 프로덕션 환경에서는 상세 에러를 숨기고 로깅만 수행
-    logger.error(f"Unhandled exception: {exc}", exc_info=True)
+    logger.error("Unhandled exception: %s", exc, exc_info=exc)
     return JSONResponse(
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
         content={
