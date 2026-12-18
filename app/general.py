@@ -505,13 +505,6 @@ def register_general_handlers(app):
             "스크럼 멘션 발송",
         ),
         (
-            ("summarize-deployment", "sd"),
-            "app.summarize_deployment",
-            "summarize_deployment",
-            "배포 요약을 작성",
-            {"caller_slack_user_id": "user_id"},
-        ),
-        (
             ("crawl-education-bids", "ceb"),
             "scripts.crawl_education_bids",
             "main",
