@@ -26,8 +26,7 @@ def _make_request(req_type: str = "events_api", envelope_id: str = "env-123"):
 
 @pytest.fixture
 def mock_client():
-    client = AsyncMock()
-    return client
+    return AsyncMock()
 
 
 @pytest.fixture

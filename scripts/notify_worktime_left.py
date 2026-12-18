@@ -232,7 +232,7 @@ def get_monthly_vacation_breakdown(year: int, month: int, workevent):
     first_day_dt = datetime(year, month, 1)
     last_day_dt = datetime(year, month, last_day)
 
-    day_to_vac_fraction = {d: 0.0 for d in range(1, last_day + 1)}
+    day_to_vac_fraction = dict.fromkeys(range(1, last_day + 1), 0.0)
 
     try:
         results = workevent.get("results", [])
@@ -304,7 +304,7 @@ def get_daily_vacation_map(year: int, month: int, workevent):
     일자별 휴가 fraction -> { 1: 0.5, 2:1.0, ...}
     """
     _, last_day = calendar.monthrange(year, month)
-    day_to_vac = {d: 0.0 for d in range(1, last_day + 1)}
+    day_to_vac = dict.fromkeys(range(1, last_day + 1), 0.0)
 
     try:
         results = workevent.get("results", [])

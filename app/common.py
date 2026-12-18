@@ -742,9 +742,7 @@ async def answer(
     result = await client.conversations_replies(channel=channel, ts=thread_ts)
 
     # 메시지에서 사용자 ID를 수집
-    user_ids = set(
-        message["user"] for message in result["messages"] if "user" in message
-    )
+    user_ids = {message["user"] for message in result["messages"] if "user" in message}
     if user:
         user_ids.add(user)
 

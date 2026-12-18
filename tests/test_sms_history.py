@@ -88,7 +88,7 @@ def test_열_목록이_마이그레이션과_같다():
     # 지우거나 이름을 바꾸면 이 테스트는 통과한 채로 INSERT 가 깨지므로,
     # 그때는 여기서 읽는 파일도 같이 늘려야 한다.
     sql = (Path(__file__).parent.parent / MIGRATION).read_text(encoding="utf-8")
-    declared = set(re.findall(r"^\s{4}(\w+)\s", sql, re.M))
+    declared = set(re.findall(r"^\s{4}(\w+)\s", sql, re.MULTILINE))
 
     assert set(history.SMS_LOG_COLUMNS) <= declared
 

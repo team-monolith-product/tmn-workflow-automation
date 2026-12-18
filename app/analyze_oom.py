@@ -79,7 +79,7 @@ async def analyze_oom_alert(slack_client, body, say):
             alert_text += "\n" + attachment.get("fallback", "")
 
     except Exception as e:
-        await say(f"스레드 메시지 조회 중 오류: {str(e)}", thread_ts=thread_ts)
+        await say(f"스레드 메시지 조회 중 오류: {e!s}", thread_ts=thread_ts)
         return
 
     # 분석 시작 알림
@@ -178,6 +178,6 @@ async def analyze_oom_alert(slack_client, body, say):
 
     except Exception as e:
         await say(
-            f":x: OOM 분석 중 오류가 발생했습니다: {str(e)}",
+            f":x: OOM 분석 중 오류가 발생했습니다: {e!s}",
             thread_ts=thread_ts,
         )

@@ -79,9 +79,7 @@ async def route_bug(
     print(f"Team to emails: {team_to_emails}")
     product_emails = await get_product_emails(slack_client, email_to_user_id, product)
     print(f"Product emails: {product_emails}")
-    all_emails = list(
-        set([email for emails in team_to_emails.values() for email in emails])
-    )
+    all_emails = list({email for emails in team_to_emails.values() for email in emails})
     email_to_bug_count = get_email_to_bug_count(redis_client, all_emails)
     print(f"Email to bug count: {email_to_bug_count}")
     candidate_emails, candidate_reason = select_candidate_emails(
@@ -471,7 +469,7 @@ if __name__ == "__main__":
             slack_client, email_to_user_id, product
         )
         all_emails = list(
-            set([email for emails in team_to_emails.values() for email in emails])
+            {email for emails in team_to_emails.values() for email in emails}
         )
         email_to_bug_count = get_email_to_bug_count(redis_client, all_emails)
         candidate_emails, candidate_reason = select_candidate_emails(

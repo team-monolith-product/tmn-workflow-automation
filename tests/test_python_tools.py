@@ -260,7 +260,7 @@ async def test_upload_file_은_만든_파일을_스레드에_첨부한다():
     assert [u["filename"] for u in uploads] == ["teams.zip", "summary.csv"]
     assert uploads[0]["title"] == "팀별 대화"
     assert uploads[0]["file"].startswith(b"PK")
-    assert uploads[1]["file"] == "팀,건수\nA,1\n".encode("utf-8")
+    assert uploads[1]["file"] == "팀,건수\nA,1\n".encode()
 
 
 @pytest.mark.asyncio

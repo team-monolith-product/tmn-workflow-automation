@@ -85,7 +85,7 @@ def _list_log_streams(pod_name: str) -> str:
         return "\n".join(result_lines)
 
     except Exception as e:
-        return f"로그 스트림 조회 중 오류 발생: {str(e)}"
+        return f"로그 스트림 조회 중 오류 발생: {e!s}"
 
 
 @tool
@@ -206,7 +206,7 @@ def _find_incomplete_requests(log_stream: str, minutes_before: int) -> str:
                 by_path.items(), key=lambda x: len(x[1]), reverse=True
             ):
                 result_lines.append(f"\n[{len(reqs)}x] {reqs[0]['method']} {path}")
-                unique_ips = list(set(req["ip"] for req in reqs))
+                unique_ips = list({req["ip"] for req in reqs})
                 result_lines.append(f"  IPs: {', '.join(unique_ips[:5])}")
                 if len(unique_ips) > 5:
                     result_lines.append(f"       ... 외 {len(unique_ips) - 5}개 IP")
@@ -228,7 +228,7 @@ def _find_incomplete_requests(log_stream: str, minutes_before: int) -> str:
         return "\n".join(result_lines)
 
     except Exception as e:
-        return f"로그 분석 중 오류 발생: {str(e)}"
+        return f"로그 분석 중 오류 발생: {e!s}"
 
 
 @tool
@@ -361,4 +361,4 @@ async def query_alb_access_logs(
         return "\n".join(result_lines)
 
     except Exception as e:
-        return f"ALB 로그 조회 중 오류 발생: {str(e)}"
+        return f"ALB 로그 조회 중 오류 발생: {e!s}"

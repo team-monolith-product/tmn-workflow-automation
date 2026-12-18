@@ -104,7 +104,7 @@ def build_alb_query(path, start_time, end_time, table_name=ATHENA_TABLE):
 
     day_conditions = " OR ".join([f"day = '{day}'" for day in sorted(days)])
 
-    query = f"""
+    return f"""
     SELECT
         time,
         request_url,
@@ -126,8 +126,6 @@ def build_alb_query(path, start_time, end_time, table_name=ATHENA_TABLE):
     ORDER BY CAST(sent_bytes AS INTEGER) DESC
     LIMIT 50
     """
-
-    return query
 
 
 def main():

@@ -191,7 +191,7 @@ def restore_task_relations(notion: NotionClient, backup_file: str):
     print("=" * 60)
 
     # 백업 파일 로드
-    with open(backup_file, "r", encoding="utf-8") as f:
+    with open(backup_file, encoding="utf-8") as f:
         backup_data = json.load(f)
 
     print(f"백업 시간: {backup_data['timestamp']}")

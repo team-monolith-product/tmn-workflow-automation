@@ -59,7 +59,7 @@ def generate_markdown(pr, issue_comments, review_comments, reviews):
     lines.append(f"# PR #{pr.number} - {pr.title}")
     lines.append(f"**생성일:** {pr.created_at.isoformat()}")
     lines.append("\n## 본문\n")
-    lines.append(pr.body if pr.body else "_본문이 없습니다._")
+    lines.append(pr.body or "_본문이 없습니다._")
 
     lines.append("\n## 이슈 코멘트\n")
     if issue_comments:

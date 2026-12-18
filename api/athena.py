@@ -110,10 +110,9 @@ def get_query_results(query_execution_id: str, max_results: int = 1000) -> dict:
         dict: 쿼리 결과 (원본 Athena 응답)
     """
     client = get_athena_client()
-    response = client.get_query_results(
+    return client.get_query_results(
         QueryExecutionId=query_execution_id, MaxResults=max_results
     )
-    return response
 
 
 async def execute_and_wait(

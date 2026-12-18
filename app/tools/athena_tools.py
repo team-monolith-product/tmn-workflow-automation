@@ -98,12 +98,10 @@ def format_query_results_as_slack_table(results: dict) -> dict:
         ]
         table_rows.append(cells)
 
-    table_block = {
+    return {
         "type": "table",
         "rows": table_rows,
     }
-
-    return table_block
 
 
 def get_execute_athena_query_tool(
@@ -218,7 +216,7 @@ def get_execute_athena_query_tool(
             # Agent가 분석용으로 사용할 때는 마크다운 테이블 반환
             return format_query_results_as_markdown(results)
         except Exception as e:
-            return f"쿼리 실행 중 오류 발생: {str(e)}"
+            return f"쿼리 실행 중 오류 발생: {e!s}"
 
     return execute_athena_query
 
@@ -279,7 +277,7 @@ async def read_only_athena_query(
         results = await athena.execute_and_wait(query, database=database)
         return format_query_results_as_markdown(results)
     except Exception as e:
-        return f"쿼리 실행 중 오류 발생: {str(e)}"
+        return f"쿼리 실행 중 오류 발생: {e!s}"
 
 
 # 기본 tool (backward compatibility를 위해 유지)
