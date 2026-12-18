@@ -9,8 +9,8 @@ import os
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
-from dotenv import load_dotenv
 import sentry_sdk
+from dotenv import load_dotenv
 from slack_sdk import WebClient
 
 from service.db import connect, fetch_all

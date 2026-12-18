@@ -21,17 +21,17 @@ SCRIPTS_PATH = (
 )
 sys.path.insert(0, str(SCRIPTS_PATH))
 
-from list_log_streams import list_streams, format_time
 from find_incomplete_requests import (
-    get_stream_last_timestamp,
-    fetch_logs_from_cloudwatch,
-    parse_log_message,
     extract_request_id,
-    is_started_request,
-    is_completed_request,
     extract_request_info,
+    fetch_logs_from_cloudwatch,
+    get_stream_last_timestamp,
+    is_completed_request,
+    is_started_request,
+    parse_log_message,
     should_exclude_path,
 )
+from list_log_streams import format_time, list_streams
 
 # 설정
 CLOUDWATCH_LOG_GROUP = (

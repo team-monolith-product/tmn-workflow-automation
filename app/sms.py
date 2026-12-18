@@ -20,10 +20,9 @@ from cachetools import TTLCache
 from langchain_core.tools import StructuredTool, tool
 from slack_sdk.web.async_client import AsyncWebClient
 
-from service.sms import history
-from service.sms import send as sms_send
 from app.draft_revise import is_verbatim, mode_block
-from service.sms import transport
+from service.sms import history, transport
+from service.sms import send as sms_send
 
 APPROVE = "sms_approve"
 CANCEL = "sms_cancel"

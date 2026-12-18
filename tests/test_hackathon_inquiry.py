@@ -14,8 +14,8 @@ from app import hackathon_inquiry as app_inquiry
 from service.hackathon_consult import (
     ConsultExtract,
     ConsultLayout,
-    parse_consult_layout,
     call_log_number,
+    parse_consult_layout,
     pending_comments,
     plan_essentials,
     plan_intake,
@@ -23,20 +23,20 @@ from service.hackathon_consult import (
 )
 from service.hackathon_inquiry import (
     KST,
-    Submission,
     SUMMARY_MARKER,
+    Submission,
     apply_continuations,
-    form_text,
     customer_type,
     estimate_draft,
+    form_text,
     is_business_hours,
     is_test_submission,
     is_valid_phone,
     notion_properties,
     parse_headcount,
     parse_schedule,
-    parse_submitted_at,
     parse_submission,
+    parse_submitted_at,
 )
 
 TRUNCATED_FORM = """해커톤 문의 새 제출

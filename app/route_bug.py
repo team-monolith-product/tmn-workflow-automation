@@ -12,10 +12,10 @@
 
 import asyncio
 import json
-import random
-from typing import Literal
 import os
+import random
 import time
+from typing import Literal
 
 import redis
 from langchain_core.tools import tool
@@ -447,8 +447,9 @@ def update_bug_count(redis_client: redis.Redis, assignee_email: str) -> None:
 
 if __name__ == "__main__":
     # 테스트
-    import dotenv
     import asyncio
+
+    import dotenv
 
     dotenv.load_dotenv()
 

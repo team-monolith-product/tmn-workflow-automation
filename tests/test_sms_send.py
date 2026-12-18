@@ -6,8 +6,7 @@ import pandas as pd
 import pytest
 
 from service.sms import send as sms_send
-from service.sms import templates
-from service.sms import transport
+from service.sms import templates, transport
 
 ROWS = [
     {"to": "010-1111-1111", "name": "가", "var1": "1기"},

@@ -22,7 +22,6 @@ import dataclasses
 import hashlib
 import json
 import os
-
 from urllib.parse import urlparse
 
 import aiohttp
@@ -31,6 +30,7 @@ from langchain_core.tools import StructuredTool, tool
 from slack_sdk.web.async_client import AsyncWebClient
 
 from api.ses import rejected_code, send_mime
+from app.draft_revise import is_verbatim, mode_block
 from service.ops_mail import mime, store
 from service.ops_mail.draft import (
     Draft,
@@ -40,7 +40,6 @@ from service.ops_mail.draft import (
     megabytes,
     pick_files,
 )
-from app.draft_revise import is_verbatim, mode_block
 from service.slack import escape
 
 APPROVE = "ops_mail_approve"

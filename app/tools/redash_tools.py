@@ -3,8 +3,10 @@ Redash 관련 LangChain Tools
 """
 
 from typing import Annotated
+
 from langchain_core.tools import tool
 from pydantic import Field
+
 from api import redash
 
 

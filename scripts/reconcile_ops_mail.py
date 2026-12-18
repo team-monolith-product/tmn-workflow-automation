@@ -28,7 +28,6 @@ import os
 from datetime import datetime, timedelta, timezone
 
 from dotenv import load_dotenv
-
 from slack_sdk.web.async_client import AsyncWebClient
 
 from api.s3 import list_objects

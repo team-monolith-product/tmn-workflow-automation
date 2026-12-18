@@ -12,10 +12,11 @@ Usage:
     python migrate_quarterly_projects.py --rollback backup_20260104_123456.json
 """
 
-import os
-import json
 import argparse
+import json
+import os
 from datetime import datetime
+
 from dotenv import load_dotenv
 from notion_client import Client as NotionClient
 

@@ -9,10 +9,10 @@
 """
 
 import json
-import random
-from typing import Literal
 import os
+import random
 import time
+from typing import Literal
 
 import redis
 from slack_sdk.web.async_client import AsyncWebClient

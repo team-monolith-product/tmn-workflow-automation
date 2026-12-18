@@ -4,8 +4,8 @@
 """
 
 from scripts.notify_worktime_left import (
-    get_monthly_vacation_breakdown,
     get_daily_vacation_map,
+    get_monthly_vacation_breakdown,
 )
 
 

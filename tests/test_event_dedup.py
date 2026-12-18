@@ -2,7 +2,7 @@
 이벤트 중복 처리 방지 모듈 테스트
 """
 
-from app.event_dedup import is_duplicate_event, _processed_events
+from app.event_dedup import _processed_events, is_duplicate_event
 
 
 def setup_function():

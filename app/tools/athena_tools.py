@@ -3,9 +3,11 @@ AWS Athena 관련 LangChain Tools
 """
 
 import re
-from typing import Annotated, Callable, Any
+from typing import Annotated, Any, Callable
+
 from langchain_core.tools import tool
 from pydantic import Field
+
 from api import athena
 
 # 조회 문의 첫 낱말. Athena 는 한 번에 한 문장만 실행하므로 첫 낱말로 충분하다.

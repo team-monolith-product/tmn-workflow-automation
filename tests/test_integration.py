@@ -3,9 +3,11 @@ Integration 테스트 - 실제 API와 통신
 """
 
 import os
+
 import pytest
 from dotenv import load_dotenv
-from api import redash, athena
+
+from api import athena, redash
 
 # 환경 변수 로드
 load_dotenv()

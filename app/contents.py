@@ -2,17 +2,17 @@
 콘텐츠 비서 봇 전용 로직
 """
 
-from .event_dedup import is_duplicate_event
 from .common import (
     answer,
-    search_tool,
-    get_web_page_from_url,
+    get_create_notion_follow_up_task_tool,
     get_create_notion_task_tool,
+    get_notion_page_tool,
     get_update_notion_task_deadline_tool,
     get_update_notion_task_status_tool,
-    get_create_notion_follow_up_task_tool,
-    get_notion_page_tool,
+    get_web_page_from_url,
+    search_tool,
 )
+from .event_dedup import is_duplicate_event
 
 # 콘텐츠 팀 전용 노션 데이터베이스 ID
 # Notion API 2025-09-03 버전부터 data_source_id를 직접 사용

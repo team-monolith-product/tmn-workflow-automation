@@ -7,8 +7,8 @@ https://docs.aws.amazon.com/sns/latest/dg/sns-verify-signature-of-message.html
 """
 
 import base64
-from functools import lru_cache
 import re
+from functools import lru_cache
 from typing import Any
 from urllib.parse import urlparse
 

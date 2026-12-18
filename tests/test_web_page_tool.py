@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 import pytest
 from requests import Response
-from requests.exceptions import ConnectTimeout, ConnectionError, ReadTimeout
+from requests.exceptions import ConnectionError, ConnectTimeout, ReadTimeout
 
 from app.common import get_web_page_from_url
 

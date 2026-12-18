@@ -4,10 +4,11 @@ List CloudWatch log streams for a pod
 Shows all matching streams for manual selection
 """
 
-import boto3
+import argparse
 import sys
 from datetime import datetime
-import argparse
+
+import boto3
 
 
 def format_time(timestamp_ms):

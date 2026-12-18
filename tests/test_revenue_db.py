@@ -1,10 +1,10 @@
-from unittest.mock import Mock
 from decimal import Decimal
+from unittest.mock import Mock
 
 import psycopg
 import pytest
-from revenue_fixture import normalized_rows
 
+from revenue_fixture import normalized_rows
 from scripts import sync_revenue_ledger as batch
 from service.db import connect, fetch_all
 from service.knowledge.query import run_query

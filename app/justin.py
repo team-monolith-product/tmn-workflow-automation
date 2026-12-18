@@ -18,12 +18,13 @@ from typing import Literal
 from zoneinfo import ZoneInfo
 
 import aiohttp
-from langchain_core.messages import SystemMessage, HumanMessage
+from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_openai import ChatOpenAI
 from openai import AsyncOpenAI
 
 from service.llm import DEFAULT_MODEL
-from .common import slack_users_list, notion_page_to_markdown
+
+from .common import notion_page_to_markdown, slack_users_list
 from .event_dedup import is_duplicate_event
 
 KST = ZoneInfo("Asia/Seoul")

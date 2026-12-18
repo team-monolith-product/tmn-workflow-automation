@@ -24,10 +24,10 @@ from service.slack_task_list import build_completion_cells, find_task_list_chann
 from service.slack_task_message import (
     SlackMessageLocation,
     find_message_ts,
-    get_permalink as _permalink,
     message_location,
     result_client_msg_id,
 )
+from service.slack_task_message import get_permalink as _permalink
 
 SOURCE_THREAD_COLUMN_NAME = "요청 맥락"
 SOURCE_THREAD_COLUMN_KEY = "slack_thread"

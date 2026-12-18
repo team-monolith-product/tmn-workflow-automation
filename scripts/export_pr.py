@@ -3,8 +3,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-import os
 import datetime
+import os
+
 from dotenv import load_dotenv
 from github.PullRequest import PullRequest
 from markdown import markdown

@@ -3,8 +3,8 @@ from decimal import Decimal
 from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
-from revenue_fixture import TABS, sheet_response
 
+from revenue_fixture import TABS, sheet_response
 from scripts import sync_revenue_ledger as batch
 from scripts.sync_revenue_ledger import KST
 from service.revenue import enrich
