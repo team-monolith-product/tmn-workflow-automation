@@ -13,9 +13,9 @@ from datetime import date, datetime, timedelta, timezone
 from dotenv import load_dotenv
 from slack_sdk import WebClient
 
-KST = timezone(timedelta(hours=9))
-
 from api.wantedspace import get_event_codes, get_workevent
+
+KST = timezone(timedelta(hours=9))
 
 # ────────────────────────────── 환경변수 & 상수 ──────────────────────────────
 load_dotenv()

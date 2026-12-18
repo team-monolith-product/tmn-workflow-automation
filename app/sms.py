@@ -259,8 +259,10 @@ def _revise_previous(draft: dict) -> str:
         str: 받는 사람 수·예약·문안을 적은 글
     """
     lines = [
-        f"받는 사람: {len(draft['rows'])}명"
-        " (앞 대화에서 같은 사람들로 다시 만듭니다. 한 명도 빠지면 안 됩니다)"
+        (
+            f"받는 사람: {len(draft['rows'])}명"
+            " (앞 대화에서 같은 사람들로 다시 만듭니다. 한 명도 빠지면 안 됩니다)"
+        )
     ]
     if draft["send_at"]:
         lines.append(f"예약: {draft['send_at']}")

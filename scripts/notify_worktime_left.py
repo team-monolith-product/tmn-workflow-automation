@@ -13,11 +13,11 @@ import tabulate
 from dotenv import load_dotenv
 from slack_sdk import WebClient
 
-KST = timezone(timedelta(hours=9))
-
 from api.wantedspace import get_workevent, get_worktime
 from service.holidays import get_public_holidays
 from service.slack import get_email_to_user_id, get_user_id_to_user_info
+
+KST = timezone(timedelta(hours=9))
 
 # wide chars 모드 활성화 (한글 폭 계산에 wcwidth 사용)
 tabulate.WIDE_CHARS_MODE = True
