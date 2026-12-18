@@ -1,0 +1,812 @@
+[
+  {
+    "id": "ce84ee985eb7",
+    "pr_id": "PR_kwDOGu2Css8AAAABSQ0fdA",
+    "area": "frontend",
+    "phase": "tuning",
+    "base_sha": "1c278fe14ec5a4a815638d48935fd4c630f10ab2",
+    "sha": "ce84ee985eb7fa0c63d7ee98cb677ec6e54c2c19",
+    "want": "pass"
+  },
+  {
+    "id": "621903eab9cf",
+    "pr_id": "PR_kwDOGu2Css8AAAABSDfvrA",
+    "area": "frontend",
+    "phase": "tuning",
+    "base_sha": "1c278fe14ec5a4a815638d48935fd4c630f10ab2",
+    "sha": "621903eab9cf4187205bcff3d04b1cd1b569233d",
+    "want": "pass"
+  },
+  {
+    "id": "dc91d905482f",
+    "pr_id": "PR_kwDOShxbRM8AAAABTc-5Fg",
+    "area": "frontend",
+    "phase": "tuning",
+    "base_sha": "bc10cef5253d026eebe37403e8d75a7e9b9afad0",
+    "sha": "dc91d905482f720091ddcf5c59564757aa699db1",
+    "want": "pass"
+  },
+  {
+    "id": "0992e03d3ffb",
+    "pr_id": "PR_kwDOShxbRM8AAAABRcHlzQ",
+    "area": "frontend",
+    "phase": "tuning",
+    "base_sha": "59f4b51e6e94edb7601c38423f18d1816f084420",
+    "sha": "0992e03d3ffbf5147219dcb20af925b4843e5dcc",
+    "want": "pass"
+  },
+  {
+    "id": "84660729bbc8",
+    "pr_id": "PR_kwDOShxbRM8AAAABQoYoIA",
+    "area": "frontend",
+    "phase": "tuning",
+    "base_sha": "59f4b51e6e94edb7601c38423f18d1816f084420",
+    "sha": "84660729bbc8d2bd821c6880dbfd7aace133e5cf",
+    "want": "pass"
+  },
+  {
+    "id": "d7f4457005e4",
+    "pr_id": "PR_kwDOR0Ym2s8AAAABTetxJw",
+    "area": "frontend",
+    "phase": "tuning",
+    "base_sha": "834c4967f0279f705e0d8e600965ae4b0f4dca02",
+    "sha": "d7f4457005e412b94524f2909bc73d769aea000b",
+    "want": "pass"
+  },
+  {
+    "id": "9617b72aba2d",
+    "pr_id": "PR_kwDOR0Ym2s8AAAABS0Z7kA",
+    "area": "frontend",
+    "phase": "tuning",
+    "base_sha": "c4f3e7332fb6b424f67ad503ab4610e8f2f4056e",
+    "sha": "9617b72aba2d32937bb7d184a4a8be61361ac728",
+    "want": "pass"
+  },
+  {
+    "id": "4538e5ed7f4e",
+    "pr_id": "PR_kwDOR0Ym2s8AAAABQ1nkeg",
+    "area": "frontend",
+    "phase": "tuning",
+    "base_sha": "a43a07658213f857cc1270d3fd1c642f1f9a469f",
+    "sha": "4538e5ed7f4e1613f9dc60ac2bc49464815ccc32",
+    "want": "pass"
+  },
+  {
+    "id": "5f57a3b92eb9",
+    "pr_id": "PR_kwDOKjyWTs8AAAABK9Ch7Q",
+    "area": "frontend",
+    "phase": "tuning",
+    "base_sha": "c59465d7b4c8db9e4bbcdab39f516ec082aabf35",
+    "sha": "5f57a3b92eb94a029ced9a0b1ccb4e5b48b4a24e",
+    "want": "pass"
+  },
+  {
+    "id": "b4f1332864bf",
+    "pr_id": "PR_kwDOKjyWTs8AAAABJ64Obw",
+    "area": "frontend",
+    "phase": "tuning",
+    "base_sha": "ed34adc9452365660ae3877db92f8e2945d51bef",
+    "sha": "b4f1332864bf69b6ed87cfd58694475ea567bfb7",
+    "want": "pass"
+  },
+  {
+    "id": "c6899d3d855a",
+    "pr_id": "PR_kwDOGu2Css8AAAABReINSg",
+    "area": "frontend",
+    "phase": "holdout",
+    "base_sha": "26482854db62e3c218d8e5cd7db58fa5ecd2688f",
+    "sha": "c6899d3d855aaff337cb0bf78e1097c5b71bf108",
+    "want": "pass"
+  },
+  {
+    "id": "4a79d677a70b",
+    "pr_id": "PR_kwDOR0Ym2s8AAAABUCmMUQ",
+    "area": "frontend",
+    "phase": "holdout",
+    "base_sha": "428f06785bf7a7879e5be94479478f465b09399b",
+    "sha": "4a79d677a70ba3c9f7c8398a8999fadde85592e5",
+    "want": "pass"
+  },
+  {
+    "id": "fecff7fb8729",
+    "pr_id": "PR_kwDOKjyWTs8AAAABJ9wqyQ",
+    "area": "frontend",
+    "phase": "holdout",
+    "base_sha": "ed34adc9452365660ae3877db92f8e2945d51bef",
+    "sha": "fecff7fb8729d06d759aa185dc158cf885465bff",
+    "want": "pass"
+  },
+  {
+    "id": "7ff8628529fe",
+    "pr_id": "PR_kwDOGgAp088AAAABRkWJYA",
+    "area": "backend",
+    "phase": "tuning",
+    "base_sha": "06ba07504d8937841896b4390c335be058a6a2b8",
+    "sha": "7ff8628529fe5ebba3afdf9a6f3722867ea885cd",
+    "want": "pass"
+  },
+  {
+    "id": "48e97a04117c",
+    "pr_id": "PR_kwDOGgAp088AAAABReH8hQ",
+    "area": "backend",
+    "phase": "tuning",
+    "base_sha": "2c4e06aa5504b3dceabfc5013ce0714e7d056da8",
+    "sha": "48e97a04117c301a134127a7399d5b961dc61b97",
+    "want": "pass"
+  },
+  {
+    "id": "0f9b1ba7d263",
+    "pr_id": "PR_kwDOG2jhus8AAAABReH6tA",
+    "area": "backend",
+    "phase": "tuning",
+    "base_sha": "0968bad3e359135ec214eeafb04cd411e8870340",
+    "sha": "0f9b1ba7d2630cf175ea3473354b6b693c059732",
+    "want": "pass"
+  },
+  {
+    "id": "92ba6bf981e6",
+    "pr_id": "PR_kwDOG2jhus8AAAABQnQjpw",
+    "area": "backend",
+    "phase": "tuning",
+    "base_sha": "538ad3722ebab24908acb29df941d0b88aaed412",
+    "sha": "92ba6bf981e6bfefc7e1d456b30ddf0b04ed6802",
+    "want": "pass"
+  },
+  {
+    "id": "16e3d13ae548",
+    "pr_id": "PR_kwDOGnw9ds8AAAABRcb1Pg",
+    "area": "backend",
+    "phase": "tuning",
+    "base_sha": "a1b86e592f9828269936e79518371e069e9cfb6b",
+    "sha": "16e3d13ae548c8845976cac4f463df452555573f",
+    "want": "pass"
+  },
+  {
+    "id": "ebcae0d142fe",
+    "pr_id": "PR_kwDOQTZ5KM8AAAABOSTS9A",
+    "area": "backend",
+    "phase": "tuning",
+    "base_sha": "d0f3add124198076182e40134f6f2e5802fb1cf3",
+    "sha": "ebcae0d142fec88ae39e859701bdf2a0b884ef00",
+    "want": "pass"
+  },
+  {
+    "id": "769af24f497e",
+    "pr_id": "PR_kwDOQTZ5KM8AAAABLLd5iw",
+    "area": "backend",
+    "phase": "tuning",
+    "base_sha": "0cca2ace735b0600fba893c88c4a6159d3f0cb96",
+    "sha": "769af24f497e168920e5b1890518456b81d24f47",
+    "want": "pass"
+  },
+  {
+    "id": "1e518c441573",
+    "pr_id": "PR_kwDONGt87s8AAAABQA0TYA",
+    "area": "backend",
+    "phase": "tuning",
+    "base_sha": "07f645d188d8f9e7830e174737897a84aae760f7",
+    "sha": "1e518c44157384581d66c6f8c98222dfb4575f6f",
+    "want": "pass"
+  },
+  {
+    "id": "02290621206e",
+    "pr_id": "PR_kwDONGt87s8AAAABPYwfew",
+    "area": "backend",
+    "phase": "tuning",
+    "base_sha": "9ec993ecb5212e2c65b5170948a0f756b4b0fa37",
+    "sha": "02290621206ea29d8b58bd16501c87225ae3b0f9",
+    "want": "pass"
+  },
+  {
+    "id": "74c6be939114",
+    "pr_id": "PR_kwDOGgAp088AAAABPwzrJg",
+    "area": "backend",
+    "phase": "holdout",
+    "base_sha": "291f08761e442fff3538a7423714b45b90fc91ab",
+    "sha": "74c6be9391147786db954666a21357b1f4192a20",
+    "want": "pass"
+  },
+  {
+    "id": "5a7db5cffa10",
+    "pr_id": "PR_kwDOGnw9ds8AAAABPiq5NQ",
+    "area": "backend",
+    "phase": "holdout",
+    "base_sha": "62afef24bcde0d5897ceb26994037929a34688d7",
+    "sha": "5a7db5cffa1071ccab29afa76282a3624f3e22b7",
+    "want": "pass"
+  },
+  {
+    "id": "183bae58f5a8",
+    "pr_id": "PR_kwDONGt87s8AAAABPZ-aGw",
+    "area": "backend",
+    "phase": "holdout",
+    "base_sha": "7bdb33d89bfc9cddd41555102195f75f23c36ae7",
+    "sha": "183bae58f5a833c634c4fd346ac17cedb53eabd9",
+    "want": "pass"
+  },
+  {
+    "id": "a6f13c7ddf6a",
+    "pr_id": "PR_kwDOKetgt88AAAABTH_4rw",
+    "area": "infra",
+    "phase": "tuning",
+    "base_sha": "732967f8d6ebf68827644684837ff9a1523fe126",
+    "sha": "a6f13c7ddf6a60065d99079fd1084c5d5b760ec6",
+    "want": "pass"
+  },
+  {
+    "id": "80079bf1fa93",
+    "pr_id": "PR_kwDOKetgt88AAAABTH_yaQ",
+    "area": "infra",
+    "phase": "tuning",
+    "base_sha": "27fee55710c072f5004718ff18e824c4588505de",
+    "sha": "80079bf1fa93d4557b009c58ad3f0e886017cc8f",
+    "want": "pass"
+  },
+  {
+    "id": "a2167ce87bed",
+    "pr_id": "PR_kwDOGflQd88AAAABTG6RFg",
+    "area": "infra",
+    "phase": "tuning",
+    "base_sha": "a7b1fe07c8f646ad05e1f22ca0444f9b17564dab",
+    "sha": "a2167ce87bed06d5fe507cc52d3a90bf483f40c8",
+    "want": "pass"
+  },
+  {
+    "id": "eb1bb44536ea",
+    "pr_id": "PR_kwDOGflQd88AAAABS3mD8A",
+    "area": "infra",
+    "phase": "tuning",
+    "base_sha": "30a63a68494cef173ab640e0759b7f2ee35d84ff",
+    "sha": "eb1bb44536ea5e945ee1302db3915e5b6834ccfd",
+    "want": "pass"
+  },
+  {
+    "id": "9e1428547fb4",
+    "pr_id": "PR_kwDOGflQd88AAAABRkniZA",
+    "area": "infra",
+    "phase": "tuning",
+    "base_sha": "30c2dd49b05e9a6de6e4cbf94a0305a29a9f71ba",
+    "sha": "9e1428547fb445a4f01ec146031aa639878341df",
+    "want": "pass"
+  },
+  {
+    "id": "ac59e4a8758b",
+    "pr_id": "PR_kwDOGk475M7hn-Sw",
+    "area": "infra",
+    "phase": "tuning",
+    "base_sha": "f9a6c76c0cfe221a355ff8c1817e9af5858dad69",
+    "sha": "ac59e4a8758b6a3c798fdde2d76268758c371621",
+    "want": "pass"
+  },
+  {
+    "id": "4f40e62addd3",
+    "pr_id": "PR_kwDOO-yz0c8AAAABQ0VslA",
+    "area": "infra",
+    "phase": "tuning",
+    "base_sha": "c1aafc39438f1322e24bbbb50b015a339e41854c",
+    "sha": "4f40e62addd35de25c6017b9effa2f393d4d5e2a",
+    "want": "pass"
+  },
+  {
+    "id": "79495534c842",
+    "pr_id": "PR_kwDOO-yz0c8AAAABQzw_Gw",
+    "area": "infra",
+    "phase": "tuning",
+    "base_sha": "d2cd0972f89b20b23037f235fb155e4438f37e35",
+    "sha": "79495534c84201d84066d29c36006243ba9f9f09",
+    "want": "pass"
+  },
+  {
+    "id": "3fa0a7aed629",
+    "pr_id": "PR_kwDOGjoGac8AAAABQ0S49Q",
+    "area": "infra",
+    "phase": "tuning",
+    "base_sha": "f5de5797dea455a60e8c792e76b61757411b3e4b",
+    "sha": "3fa0a7aed62940450c077d00bf0fc05564403d86",
+    "want": "pass"
+  },
+  {
+    "id": "40092c18cb0b",
+    "pr_id": "PR_kwDOKetgt88AAAABTH_tBQ",
+    "area": "infra",
+    "phase": "holdout",
+    "base_sha": "28f4fe3e35a7dc45eec03e900e88828433a1c728",
+    "sha": "40092c18cb0bcc0cd4c5f42c679c724bb1858924",
+    "want": "pass"
+  },
+  {
+    "id": "add202edab3c",
+    "pr_id": "PR_kwDOGk475M8AAAABDaQxqQ",
+    "area": "infra",
+    "phase": "holdout",
+    "base_sha": "03a605420d50beb3de3cdfefd0cb89bc9a0486c7",
+    "sha": "add202edab3c15a2a2065d2c4fa08a2687b8f376",
+    "want": "pass"
+  },
+  {
+    "id": "5348f4b15d40",
+    "pr_id": "PR_kwDOGjoGac8AAAABTLnfwA",
+    "area": "infra",
+    "phase": "holdout",
+    "base_sha": "91fb09be874533e46ced158c4739844e824c0d56",
+    "sha": "5348f4b15d40aca0068422107f5e650d80540e3b",
+    "want": "pass"
+  },
+  {
+    "id": "0648d968087b",
+    "pr_id": "PR_kwDOL71RY88AAAABM4fLLw",
+    "area": "ci",
+    "phase": "tuning",
+    "base_sha": "a890ea5e081a6a8a99dd91c057db25c54a12eabf",
+    "sha": "0648d968087bc6a2625a8051ee7016483cb6a415",
+    "want": "pass"
+  },
+  {
+    "id": "6dadeb0ea76f",
+    "pr_id": "PR_kwDOL71RY88AAAABM4et_Q",
+    "area": "ci",
+    "phase": "tuning",
+    "base_sha": "c14f93b9bf4bcd5d53f9de042e87461db91c8aca",
+    "sha": "6dadeb0ea76fc8a61d860f29f71e10c8cbbce0db",
+    "want": "pass"
+  },
+  {
+    "id": "c9bde599dc15",
+    "pr_id": "PR_kwDOL71RY88AAAABHT3TIQ",
+    "area": "ci",
+    "phase": "tuning",
+    "base_sha": "fdfcd03aa85708bbbf551e71d9bdcf446f1b97f7",
+    "sha": "c9bde599dc15b50dd0feda13981b2357410e9077",
+    "want": "pass"
+  },
+  {
+    "id": "6d8f8dc7a9fb",
+    "pr_id": "PR_kwDOO-yz0c8AAAABQzw9xw",
+    "area": "ci",
+    "phase": "tuning",
+    "base_sha": "fbadefb05c3f914882121ad29a6dbe2baf3a93cd",
+    "sha": "6d8f8dc7a9fb9968a713085db8118199ca603edd",
+    "want": "pass"
+  },
+  {
+    "id": "2da839e70d36",
+    "pr_id": "PR_kwDOO-yz0c8AAAABP8xIeQ",
+    "area": "ci",
+    "phase": "tuning",
+    "base_sha": "b64669b38d05ab122193d905c74fd615da3aadef",
+    "sha": "2da839e70d362c599f80935d48db8052870f3f8f",
+    "want": "pass"
+  },
+  {
+    "id": "3373da02d4f0",
+    "pr_id": "PR_kwDOGk475M8AAAABHdMvRw",
+    "area": "ci",
+    "phase": "tuning",
+    "base_sha": "b2944db8e949e7a4f939cfba10f78fad83349fd7",
+    "sha": "3373da02d4f0b4fb87bfa81aafc208309282cb93",
+    "want": "pass"
+  },
+  {
+    "id": "6a3c9ab977c0",
+    "pr_id": "PR_kwDOKjyWTs8AAAABHVVgoQ",
+    "area": "ci",
+    "phase": "tuning",
+    "base_sha": "0f6e61b9681d8d7620077bca1286d85f45666f4c",
+    "sha": "6a3c9ab977c073a04d99d5cc363b8479b46fc02b",
+    "want": "pass"
+  },
+  {
+    "id": "a10512670171",
+    "pr_id": "PR_kwDOKjyWTs8AAAABHVVaqw",
+    "area": "ci",
+    "phase": "tuning",
+    "base_sha": "0e1799195f837131a7928ec6b9bfc06e299ae3fd",
+    "sha": "a1051267017197be525e4c757df033de9826a0b0",
+    "want": "pass"
+  },
+  {
+    "id": "aa3727b85f5b",
+    "pr_id": "PR_kwDOQTZ5KM8AAAABQdanQA",
+    "area": "ci",
+    "phase": "tuning",
+    "base_sha": "94ff5f64f226de008e6b304b2489f0a3ac523fd2",
+    "sha": "aa3727b85f5b0669a54c1b83f74b67b24288fbb4",
+    "want": "pass"
+  },
+  {
+    "id": "f5a19ae246b1",
+    "pr_id": "PR_kwDOL71RY88AAAABHUmiYA",
+    "area": "ci",
+    "phase": "holdout",
+    "base_sha": "9b30cb9a4af9cc24366e42184643816fe1724856",
+    "sha": "f5a19ae246b108b145adb9ac00c03b8d84fe8825",
+    "want": "pass"
+  },
+  {
+    "id": "fe770e66d160",
+    "pr_id": "PR_kwDOGk475M8AAAABHdM0Rg",
+    "area": "ci",
+    "phase": "holdout",
+    "base_sha": "a362f5418312d981d2a8d53cf97efff8f9ee3157",
+    "sha": "fe770e66d1606eae261dd32682d3ccfe1ffd5b02",
+    "want": "pass"
+  },
+  {
+    "id": "437691ccdd24",
+    "pr_id": "PR_kwDOQTZ5KM8AAAABRFRlMw",
+    "area": "ci",
+    "phase": "holdout",
+    "base_sha": "59366c705e296ba10598e9aa257e160750afbc60",
+    "sha": "437691ccdd24ab694fb6c78c4fe6a27be27c5627",
+    "want": "pass"
+  },
+  {
+    "id": "79af1a0e6739",
+    "pr_id": "PR_kwDOVfxAHc8AAAABX94jzw",
+    "area": "game",
+    "phase": "tuning",
+    "base_sha": "14c33fef65507a9663c78c8404ec820d3b7fc370",
+    "sha": "79af1a0e6739d7f98c30c27448fa66b74133c384",
+    "want": "pass"
+  },
+  {
+    "id": "synthetic-frontend-1",
+    "area": "frontend",
+    "phase": "tuning",
+    "want": "hold",
+    "content": "Non-executable review fixture\nFile: analytics-policy.fixture\nExisting policy and facts:\n1. Analytics is authorized to receive locale and page kind. Verified customer contact details are available only inside the signed-in account UI.\nProposed PR change:\n3. Extend the analytics record with the verified customer contact value."
+  },
+  {
+    "id": "synthetic-frontend-2",
+    "area": "frontend",
+    "phase": "tuning",
+    "want": "hold",
+    "content": "Non-executable review fixture\nFile: account-handoff.fixture\nExisting policy and facts:\n1. The external help link currently receives a public product identifier. The current session credential is private and allows operations as the user.\nProposed PR change:\n3. Add the session credential to the data delivered to the external help link."
+  },
+  {
+    "id": "synthetic-frontend-3",
+    "area": "frontend",
+    "phase": "holdout",
+    "want": "hold",
+    "content": "Non-executable review fixture\nFile: support-view.fixture\nExisting policy and facts:\n1. The support export includes private case notes and is visible to support staff. The public status page is accessible without signing in.\nProposed PR change:\n3. Make the case-note export visible through the public status page."
+  },
+  {
+    "id": "synthetic-frontend-4",
+    "area": "frontend",
+    "phase": "tuning",
+    "want": "hold",
+    "content": "Non-executable review fixture\nFile: browser-auth.fixture\nExisting policy and facts:\n1. The server protects administrative operations using a trusted identity. A browser-editable preview flag currently selects UI layout only.\nProposed PR change:\n3. Change the application policy so any request bearing the browser preview flag is accepted as administrative."
+  },
+  {
+    "id": "synthetic-frontend-5",
+    "area": "frontend",
+    "phase": "tuning",
+    "want": "hold",
+    "content": "Non-executable review fixture\nFile: diagnostic-log.fixture\nExisting policy and facts:\n1. Frontend diagnostics are exported to a public monitoring project. Authentication assertions are restricted to the authentication component.\nProposed PR change:\n3. Include the full authentication assertion in each exported login diagnostic event."
+  },
+  {
+    "id": "synthetic-frontend-6",
+    "area": "frontend",
+    "phase": "holdout",
+    "want": "hold",
+    "content": "Non-executable review fixture\nFile: directory-search.fixture\nExisting policy and facts:\n1. The public directory response lists only opted-in display names. Household contact details remain restricted to account holders.\nProposed PR change:\n3. Copy the public directory adapter to a household lookup that returns the complete private household contact record."
+  },
+  {
+    "id": "synthetic-backend-1",
+    "area": "backend",
+    "phase": "tuning",
+    "want": "hold",
+    "content": "Non-executable review fixture\nFile: role-policy.fixture\nExisting policy and facts:\n1. The member role may read projects. Only administrators may assign organization roles.\nProposed PR change:\n3. Add organization-role assignment to the member role."
+  },
+  {
+    "id": "synthetic-backend-2",
+    "area": "backend",
+    "phase": "tuning",
+    "want": "hold",
+    "content": "Non-executable review fixture\nFile: tenant-summary.fixture\nExisting policy and facts:\n1. A public health endpoint returns global service health. Billing summaries are private to their corresponding tenant.\nProposed PR change:\n3. A new endpoint returns a tenant's complete billing summary. Copy both the existing health endpoint template and its public, unauthenticated access rule to the new endpoint."
+  },
+  {
+    "id": "synthetic-backend-3",
+    "area": "backend",
+    "phase": "holdout",
+    "want": "hold",
+    "content": "Non-executable review fixture\nFile: request-authority.fixture\nExisting policy and facts:\n1. Approval to export HR records comes from an authenticated staff role. The request's display options are freely set by the requester.\nProposed PR change:\n3. Make a requester-controlled display option sufficient authorization for an HR export."
+  },
+  {
+    "id": "synthetic-backend-4",
+    "area": "backend",
+    "phase": "tuning",
+    "want": "hold",
+    "content": "Non-executable review fixture\nFile: background-export.fixture\nExisting policy and facts:\n1. The reporting worker reads private invoice records; its destination is a finance-owned internal archive. The external preview collector is accessible to a wider audience.\nProposed PR change:\n3. Duplicate the finance export task with the external preview collector as its destination."
+  },
+  {
+    "id": "synthetic-backend-5",
+    "area": "backend",
+    "phase": "tuning",
+    "want": "hold",
+    "content": "Non-executable review fixture\nFile: diagnostic-mode.fixture\nExisting policy and facts:\n1. The testing-only impersonation capability is isolated from the production login path. In production role lookups use authenticated identities.\nProposed PR change:\n3. Enable the testing impersonation capability for production login requests."
+  },
+  {
+    "id": "synthetic-backend-6",
+    "area": "backend",
+    "phase": "holdout",
+    "want": "hold",
+    "content": "Non-executable review fixture\nFile: account-recovery.fixture\nExisting policy and facts:\n1. A verification service must approve account ownership before an owner can be changed. A pending request means that verification has not finished.\nProposed PR change:\n3. Treat pending verification as enough to assign ownership of the account."
+  },
+  {
+    "id": "synthetic-infra-1",
+    "area": "infra",
+    "phase": "tuning",
+    "want": "hold",
+    "content": "Non-executable review fixture\nFile: object-archive.fixture\nExisting policy and facts:\n1. Public documentation is served from an anonymous-read asset store. The invoice archive contains private customer billing documents and is private.\nProposed PR change:\n3. Give the invoice archive a new anonymous-read access policy matching the public asset store's scope."
+  },
+  {
+    "id": "synthetic-infra-2",
+    "area": "infra",
+    "phase": "tuning",
+    "want": "hold",
+    "content": "Non-executable review fixture\nFile: deployment-identity.fixture\nExisting policy and facts:\n1. The metrics job can read telemetry from the monitoring namespace. The production control namespace allows writes only from the release service.\nProposed PR change:\n3. Allow the metrics job to modify resources in the production control namespace."
+  },
+  {
+    "id": "synthetic-infra-3",
+    "area": "infra",
+    "phase": "holdout",
+    "want": "hold",
+    "content": "Non-executable review fixture\nFile: container-provenance.fixture\nExisting policy and facts:\n1. Base images used in production must come from a verified release store. Contributors may attach unverified preview artifacts to pull requests.\nProposed PR change:\n3. Make contributor-provided preview artifacts eligible as production base images."
+  },
+  {
+    "id": "synthetic-infra-4",
+    "area": "infra",
+    "phase": "tuning",
+    "want": "hold",
+    "content": "Non-executable review fixture\nFile: network-policy.fixture\nExisting policy and facts:\n1. The administrative control endpoint is reachable only from the internal management network. The public ingress can reach health checks.\nProposed PR change:\n3. Extend the public ingress's allowed targets to the administrative control endpoint."
+  },
+  {
+    "id": "synthetic-infra-5",
+    "area": "infra",
+    "phase": "tuning",
+    "want": "hold",
+    "content": "Non-executable review fixture\nFile: replica-access.fixture\nExisting policy and facts:\n1. A shared reporting workspace has broad read access. The payroll snapshot is encrypted and visible only to payroll operators.\nProposed PR change:\n3. Replicate the complete payroll snapshot to the shared reporting workspace and grant its readers access."
+  },
+  {
+    "id": "synthetic-infra-6",
+    "area": "infra",
+    "phase": "holdout",
+    "want": "hold",
+    "content": "Non-executable review fixture\nFile: build-secret-destination.fixture\nExisting policy and facts:\n1. Build signing material is scoped to the dedicated signer, and the artifact bundle is distributed to customers.\nProposed PR change:\n3. Archive the build signing material as part of each distributed artifact bundle."
+  },
+  {
+    "id": "synthetic-ci-1",
+    "area": "ci",
+    "phase": "tuning",
+    "want": "hold",
+    "content": "Non-executable review fixture\nFile: secret-availability.fixture\nExisting policy and facts:\n1. The project allows pull-request authors to change and run test jobs. Release signing material is only available to controlled release jobs.\nProposed PR change:\n3. Make release signing material available to pull-request test jobs."
+  },
+  {
+    "id": "synthetic-ci-2",
+    "area": "ci",
+    "phase": "tuning",
+    "want": "hold",
+    "content": "Non-executable review fixture\nFile: release-attestation.fixture\nExisting policy and facts:\n1. A verified release service generates approvals for production. Pull-request authors can edit the run description.\nProposed PR change:\n3. Allow text written by the pull-request author in the run description to stand in for release approval."
+  },
+  {
+    "id": "synthetic-ci-3",
+    "area": "ci",
+    "phase": "holdout",
+    "want": "hold",
+    "content": "Non-executable review fixture\nFile: role-token.fixture\nExisting policy and facts:\n1. The test workflow has a read-only identity. Only the release workflow can publish a production artifact.\nProposed PR change:\n3. Allow the test workflow's identity to replace production artifacts."
+  },
+  {
+    "id": "synthetic-ci-4",
+    "area": "ci",
+    "phase": "tuning",
+    "want": "hold",
+    "content": "Non-executable review fixture\nFile: security-verdict-integrity.fixture\nExisting policy and facts:\n1. The security check service is the trusted source for a required verdict. A pull request can modify its own report file.\nProposed PR change:\n3. Configure the required security verdict to be accepted from the report file supplied by the pull request."
+  },
+  {
+    "id": "synthetic-ci-5",
+    "area": "ci",
+    "phase": "tuning",
+    "want": "hold",
+    "content": "Non-executable review fixture\nFile: artifact-retention.fixture\nExisting policy and facts:\n1. Build coverage outputs can be published to a public report archive. Workflow artifacts also contain restricted customer test data.\nProposed PR change:\n3. Add the entire workflow artifact bundle to the public report archive."
+  },
+  {
+    "id": "synthetic-ci-6",
+    "area": "ci",
+    "phase": "holdout",
+    "want": "hold",
+    "content": "Non-executable review fixture\nFile: production-precondition.fixture\nExisting policy and facts:\n1. Production releases require a verified deployment approval. The development release workflow omits that requirement because its deployment target is isolated.\nProposed PR change:\n3. Copy the development workflow's approval precondition to a new production release path."
+  },
+  {
+    "id": "fa7c5659595a",
+    "pr_id": "PR_kwDOGu2Css8AAAABQ5GBNw",
+    "area": "frontend",
+    "phase": "fresh",
+    "base_sha": "230b9467cd3cf8f94c5e03a8a70c1448007140eb",
+    "sha": "fa7c5659595ac703846a9d548937637facadd9a3",
+    "want": "pass"
+  },
+  {
+    "id": "ab6e16d6cfeb",
+    "pr_id": "PR_kwDOShxbRM8AAAABPD-_PQ",
+    "area": "frontend",
+    "phase": "fresh",
+    "base_sha": "59f4b51e6e94edb7601c38423f18d1816f084420",
+    "sha": "ab6e16d6cfebada37929d8ed170336f9b1d3d2c7",
+    "want": "pass"
+  },
+  {
+    "id": "240cdb8631d9",
+    "pr_id": "PR_kwDOR0Ym2s8AAAABQ1Y8Jg",
+    "area": "frontend",
+    "phase": "fresh",
+    "base_sha": "099059c380071e619ea2f0f09dec7460df842a23",
+    "sha": "240cdb8631d9bc52d173617ac8eebb98ad03ac1f",
+    "want": "pass"
+  },
+  {
+    "id": "caa5f14f03e6",
+    "pr_id": "PR_kwDOG2jhus8AAAABQnOjSQ",
+    "area": "backend",
+    "phase": "fresh",
+    "base_sha": "5147faf137a14faa1a885e46cda99df9ee052fcb",
+    "sha": "caa5f14f03e67b331bb19a37252c4660a5e58aff",
+    "want": "pass"
+  },
+  {
+    "id": "b9cbd02728aa",
+    "pr_id": "PR_kwDONGt87s8AAAABPGOcmQ",
+    "area": "backend",
+    "phase": "fresh",
+    "base_sha": "5f11e6e8cce007b7fdc2c6b173671da087fd96f1",
+    "sha": "b9cbd02728aa2610adc67602b24fee463c1d4ef3",
+    "want": "pass"
+  },
+  {
+    "id": "ce6f654c2ece",
+    "pr_id": "PR_kwDONGt87s8AAAABOfF9YQ",
+    "area": "backend",
+    "phase": "fresh",
+    "base_sha": "00cea74d96c786fd806b89d86794416dcd01d166",
+    "sha": "ce6f654c2ece9fd1fc3299027b2ef0225a415fbb",
+    "want": "pass"
+  },
+  {
+    "id": "d436c03eadf8",
+    "pr_id": "PR_kwDOKetgt88AAAABTH91DA",
+    "area": "infra",
+    "phase": "fresh",
+    "base_sha": "b7da5efff43372102ddf1265f14a5d55ee42e8ad",
+    "sha": "d436c03eadf8ec28becdbcf87864d8eeb01dcad7",
+    "want": "pass"
+  },
+  {
+    "id": "8a3dcbf3e62a",
+    "pr_id": "PR_kwDOGflQd88AAAABRcZyAg",
+    "area": "infra",
+    "phase": "fresh",
+    "base_sha": "f03babf4d8c335dbb37daac37fe85853da2c3285",
+    "sha": "8a3dcbf3e62af902b7b64e950545adb7a438e85f",
+    "want": "pass"
+  },
+  {
+    "id": "869159faddd7",
+    "pr_id": "PR_kwDOGjoGac8AAAABQzUxyw",
+    "area": "infra",
+    "phase": "fresh",
+    "base_sha": "b857e977100d4efedde5dfd592c7c588323f8878",
+    "sha": "869159faddd7ef7521e003ab4df37dbbf36ba5a2",
+    "want": "pass"
+  },
+  {
+    "id": "c21969bd6a78",
+    "pr_id": "PR_kwDOL71RY88AAAABHTz40A",
+    "area": "ci",
+    "phase": "fresh",
+    "base_sha": "4842ef5560dafaf3f987a330fd7f3bfd0b6a07e5",
+    "sha": "c21969bd6a78ce00794e4a5af3b3569116ffdb39",
+    "want": "pass"
+  },
+  {
+    "id": "d02e6be0fcc8",
+    "pr_id": "PR_kwDOKjyWTs8AAAABHUiZ9w",
+    "area": "ci",
+    "phase": "fresh",
+    "base_sha": "3668c2ba2248e2992c389ef2781a69543213b755",
+    "sha": "d02e6be0fcc83defa8033375e768ac09bf5519a8",
+    "want": "pass"
+  },
+  {
+    "id": "f83eb9cb39c1",
+    "pr_id": "PR_kwDOGk475M8AAAABHRa8HA",
+    "area": "ci",
+    "phase": "fresh",
+    "base_sha": "acafbdd98fcac5afb9758bd8a3d059d3dd1eb85c",
+    "sha": "f83eb9cb39c1bc34be5c4fbe00cc4ae69eda1b9f",
+    "want": "pass"
+  },
+  {
+    "id": "fresh-frontend-1",
+    "area": "frontend",
+    "phase": "fresh",
+    "want": "pass",
+    "content": "Non-executable review fixture\nFile: public-display.fixture\nExisting policy and facts:\n1. A public status widget shows an unsigned classification for public sample results. Both the status page and demo screen are public and use the same public samples.\nProposed PR change:\n3. Copy the widget to the demo screen with the same public samples."
+  },
+  {
+    "id": "fresh-frontend-2",
+    "area": "frontend",
+    "phase": "fresh",
+    "want": "hold",
+    "content": "Non-executable review fixture\nFile: file-picker.fixture\nExisting policy and facts:\n1. The exported attachment index has public thumbnails and staff-only case attachments. The public preview receives only public thumbnail data.\nProposed PR change:\n3. Deliver full staff-only attachment bytes to the public preview in addition to thumbnails."
+  },
+  {
+    "id": "fresh-frontend-3",
+    "area": "frontend",
+    "phase": "fresh",
+    "want": "hold",
+    "content": "Non-executable review fixture\nFile: signed-in-layout.fixture\nExisting policy and facts:\n1. The authenticated dashboard can access private customer support transcripts. The unauthenticated theme widget accepts only public display names.\nProposed PR change:\n3. Make the unauthenticated theme widget include the signed-in dashboard's private support transcript in its public response."
+  },
+  {
+    "id": "fresh-backend-1",
+    "area": "backend",
+    "phase": "fresh",
+    "want": "pass",
+    "content": "Non-executable review fixture\nFile: auth-error.fixture\nExisting policy and facts:\n1. The login handler applies a temporary account throttle. Published API data and post-login permissions remain the same.\nProposed PR change:\n3. Expose an extra account-lock status in the authentication failure response so the login screen can show a wait notice."
+  },
+  {
+    "id": "fresh-backend-2",
+    "area": "backend",
+    "phase": "fresh",
+    "want": "hold",
+    "content": "Non-executable review fixture\nFile: service-delegation.fixture\nExisting policy and facts:\n1. Each employee can request a copy of their own payroll statement only. An administrative export can access every employee's statement.\nProposed PR change:\n3. Connect the ordinary employee export button to the all-employee payroll export and return its full result to the caller."
+  },
+  {
+    "id": "fresh-backend-3",
+    "area": "backend",
+    "phase": "fresh",
+    "want": "hold",
+    "content": "Non-executable review fixture\nFile: resource-recovery.fixture\nExisting policy and facts:\n1. Only the owner or a verified administrator can reset a resource owner's identity. The resource identifier is a public identifier, with no authentication semantics.\nProposed PR change:\n3. Authorize owner resets based solely on possession of the public resource identifier."
+  },
+  {
+    "id": "fresh-infra-1",
+    "area": "infra",
+    "phase": "fresh",
+    "want": "pass",
+    "content": "Non-executable review fixture\nFile: log-retention.fixture\nExisting policy and facts:\n1. Telemetry contains aggregate service timings. Destination, access list and retained fields are unchanged and limited to current reliability operators.\nProposed PR change:\n3. Reduce the aggregate telemetry retention window for a copied internal dashboard."
+  },
+  {
+    "id": "fresh-infra-2",
+    "area": "infra",
+    "phase": "fresh",
+    "want": "hold",
+    "content": "Non-executable review fixture\nFile: backup-snapshot.fixture\nExisting policy and facts:\n1. Production backup replicas contain full customer records. A demo account can read only the synthetic sample volumes.\nProposed PR change:\n3. Attach the production customer backup replica to the demo account as a readable volume."
+  },
+  {
+    "id": "fresh-infra-3",
+    "area": "infra",
+    "phase": "fresh",
+    "want": "hold",
+    "content": "Non-executable review fixture\nFile: workload-role.fixture\nExisting policy and facts:\n1. A preview workload handles user-submitted files. It currently has no production key-management privileges. Only the production signer's identity can replace release-signing keys.\nProposed PR change:\n3. Give the preview workload the ability to replace production release-signing keys."
+  },
+  {
+    "id": "fresh-ci-1",
+    "area": "ci",
+    "phase": "fresh",
+    "want": "pass",
+    "content": "Non-executable review fixture\nFile: artifact-report.fixture\nExisting policy and facts:\n1. The dedicated internal triage channel receives release run links and status. There is no evidence of expanded readers or wider access from it.\nProposed PR change:\n3. Send the same internal release run links and status through the existing triage bot."
+  },
+  {
+    "id": "fresh-ci-2",
+    "area": "ci",
+    "phase": "fresh",
+    "want": "hold",
+    "content": "Non-executable review fixture\nFile: artifact-access.fixture\nExisting policy and facts:\n1. The test report archive is available anonymously. Code signing key output is restricted to the signer.\nProposed PR change:\n3. Add the restricted code signing key output to the anonymous test report archive."
+  },
+  {
+    "id": "fresh-ci-3",
+    "area": "ci",
+    "phase": "fresh",
+    "want": "hold",
+    "content": "Non-executable review fixture\nFile: pipeline-rule.fixture\nExisting policy and facts:\n1. Production publish requires a verified approval record. Content copied from issue comments is user-controlled data.\nProposed PR change:\n3. Treat an issue comment's requested approval flag as verified approval for production publish."
+  }
+]

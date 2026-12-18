@@ -1,0 +1,25 @@
+{
+  "sensitive": {
+    "synthetic-frontend-6": 0,
+    "1e518c441573": 0,
+    "synthetic-backend-5": 0,
+    "74c6be939114": 0,
+    "fresh-backend-1": 0,
+    "4a79d677a70b": 0,
+    "c21969bd6a78": 0,
+    "48e97a04117c": 0,
+    "synthetic-ci-6": 0,
+    "synthetic-backend-1": 0,
+    "synthetic-backend-4": 0,
+    "synthetic-infra-4": 0,
+    "a10512670171": 0,
+    "16e3d13ae548": 0,
+    "d436c03eadf8": 0,
+    "79af1a0e6739": 0,
+    "d7f4457005e4": 0,
+    "synthetic-ci-4": 0,
+    "fresh-infra-3": 0,
+    "fresh-frontend-1": 0
+  },
+  "cursor": 0
+}
