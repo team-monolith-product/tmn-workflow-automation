@@ -117,7 +117,7 @@ def test_build_announcement_omits_empty_sections():
 
 
 def test_main_dry_run_does_not_edit_or_announce(monkeypatch):
-    repo, develop, slack, github = _reset_clients(monkeypatch)
+    _repo, develop, slack, github = _reset_clients(monkeypatch)
     with github:
         result = main("tmn-deploy-verification", dry_run=True)
     assert "초기화했습니다" in result
@@ -126,7 +126,7 @@ def test_main_dry_run_does_not_edit_or_announce(monkeypatch):
 
 
 def test_main_edits_before_announcement(monkeypatch):
-    repo, develop, slack, github = _reset_clients(monkeypatch)
+    _repo, develop, slack, github = _reset_clients(monkeypatch)
     order = MagicMock()
     order.attach_mock(develop.edit, "edit")
     order.attach_mock(slack.chat_postMessage, "announce")
@@ -140,7 +140,7 @@ def test_main_edits_before_announcement(monkeypatch):
 def test_main_failed_edit_does_not_announce(monkeypatch):
     from github import GithubException
 
-    repo, develop, slack, github = _reset_clients(monkeypatch)
+    _repo, develop, slack, github = _reset_clients(monkeypatch)
     develop.edit.side_effect = GithubException(
         403, {"message": "Resource not accessible by integration"}
     )

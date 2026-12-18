@@ -335,6 +335,7 @@ def merge(
                     stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT,
                     timeout=180,
+                    check=False,
                 )
             except subprocess.TimeoutExpired as error:
                 logs.append(

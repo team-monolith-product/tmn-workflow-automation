@@ -113,7 +113,7 @@ def test_셀_안의_탭과_줄나눔이_표를_밀지_않는다():
         ["가", "첫 줄\n둘째 줄\t끝"],
     ]
 
-    header, rows = read.pick(values, [])
+    _header, rows = read.pick(values, [])
 
     assert len(rows) == 1
     assert rows[0][1] == "첫 줄 둘째 줄 끝"
@@ -136,7 +136,7 @@ def test_머리행이_겹치면_이름을_갈라_준다():
     )
 
     assert header == ["성함", "연락처", "성함_2", "연락처_2"]
-    assert len(dict(zip(header, rows[0]))) == 4
+    assert len(dict(zip(header, rows[0], strict=True))) == 4
 
 
 def test_이름_없는_열도_자리를_지킨다():
@@ -147,7 +147,7 @@ def test_이름_없는_열도_자리를_지킨다():
     )
 
     assert header == ["성함", "열2", "비고", "열4"]
-    assert dict(zip(header, rows[0]))["열2"] == "010-1"
+    assert dict(zip(header, rows[0], strict=True))["열2"] == "010-1"
 
 
 def test_같은_머리행이_두_벌이면_값이_든_열을_고른다():
@@ -230,7 +230,7 @@ def test_전량으로_받은_이름을_그대로_다시_부를_수_있다():
     header, _ = read.pick(values, [])
     assert header == ["성함", "열2", "전화"]
 
-    for name, expected in zip(header, ["가", "x", "010-1"]):
+    for name, expected in zip(header, ["가", "x", "010-1"], strict=True):
         got, rows = read.pick(values, [name])
         assert got == [name] and rows[0] == [expected]
 

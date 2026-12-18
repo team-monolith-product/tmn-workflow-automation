@@ -578,9 +578,9 @@ def test_아직_오지_않은_다음_액션일이_댓글과_다르면_바꾸지_
 
 
 def _row(block_id: str, number: str, label: str, answer: str) -> dict:
-    cell = lambda text: (
-        [{"plain_text": text, "text": {"content": text}}] if text else []
-    )
+    def cell(text: str) -> list[dict]:
+        return [{"plain_text": text, "text": {"content": text}}] if text else []
+
     return {
         "id": block_id,
         "table_row": {"cells": [cell(number), cell(label), cell(answer)]},
@@ -775,7 +775,10 @@ async def test_문의_등록은_붙인_문의를_인바운드_메일로_접수�
 
 def test_해커톤_문의_도구는_문의_채널과_담당자_DM_에서만_준다():
     client = AsyncMock()
-    names = lambda tools: sorted(t.name for t in tools)
+
+    def names(tools):
+        return sorted(t.name for t in tools)
+
     assert names(
         app_inquiry.get_hackathon_tools(client, app_inquiry.CHANNEL_ID, "1.0", "UX")
     ) == ["check_hackathon_leads", "register_hackathon_inquiry"]

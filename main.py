@@ -476,7 +476,7 @@ async def handle_webhook(
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"GitHub 작업 중 오류가 발생했습니다: {e.data.get('message', str(e))}",
-        )
+        ) from e
     except Exception as e:
         total_time = time.time() - start_time
         logger.error(f"Webhook 처리 실패 (총 소요시간: {total_time:.3f}초)")
@@ -485,7 +485,7 @@ async def handle_webhook(
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Webhook 처리 중 오류가 발생했습니다: {e!s}",
-        )
+        ) from e
 
 
 app.include_router(knowledge_notion_router)

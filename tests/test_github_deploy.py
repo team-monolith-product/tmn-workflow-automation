@@ -120,7 +120,7 @@ def test_jlext_accepts_command_prefix(payload, body):
 
 def test_jlext_success_reacts_with_thumbs_up(monkeypatch, payload):
     payload["repository"]["full_name"] = github_deploy.JLEXT_REPOSITORY
-    app, issue = mock_github(monkeypatch)
+    _app, issue = mock_github(monkeypatch)
     monkeypatch.setattr(github_deploy, "merge", Mock(return_value=""))
     github_deploy.execute(
         123,
@@ -339,7 +339,7 @@ def test_real_merge_preserves_main_and_creates_no_ff_commit(git_repository):
 
 
 def test_real_conflict_leaves_develop_unchanged(git_repository):
-    work, git, base = git_repository
+    work, git, _base = git_repository
     (work / "file.txt").write_text("develop\n")
     git("add", ".")
     git("commit", "-m", "develop change")
@@ -373,7 +373,7 @@ def test_real_conflict_leaves_develop_unchanged(git_repository):
 def test_real_package_conflict_resolution_is_limited_to_jlext(
     git_repository, repository, files, resolves
 ):
-    work, git, base = git_repository
+    work, git, _base = git_repository
     (work / "package.json").write_text('{"version":"base"}\n')
     git("add", ".")
     git("commit", "-m", "package base")
@@ -431,7 +431,7 @@ def test_timeout_preserves_partial_output_and_redacts_token(monkeypatch):
 def test_concurrent_push_is_rejected_without_overwriting_develop(
     git_repository, monkeypatch
 ):
-    work, git, base = git_repository
+    work, git, _base = git_repository
     git("checkout", "-b", "feature", "main")
     (work / "feature.txt").write_text("feature\n")
     git("add", ".")
@@ -464,7 +464,7 @@ def test_concurrent_push_is_rejected_without_overwriting_develop(
 
 
 def test_missing_develop_is_reported_with_git_output(git_repository):
-    work, git, base = git_repository
+    _work, git, _base = git_repository
     git("push", "origin", "--delete", "develop")
     with pytest.raises(subprocess.CalledProcessError) as caught:
         github_deploy.merge(
@@ -531,7 +531,7 @@ async def test_response_and_event_loop_remain_available_during_git_work(
 
 def test_failure_report_reuses_own_comment_on_redelivery(payload, monkeypatch):
     inputs = github_deploy.deploy_request("issue_comment", payload)
-    app, issue = mock_github(monkeypatch)
+    _app, issue = mock_github(monkeypatch)
     existing = []
     issue.get_comments.return_value = existing
 
@@ -549,7 +549,7 @@ def test_failure_report_reuses_own_comment_on_redelivery(payload, monkeypatch):
 
 
 def test_git_can_execute_askpass_and_read_token(git_repository, monkeypatch):
-    work, git, base = git_repository
+    _work, git, _base = git_repository
     git("push", "origin", "HEAD:refs/pull/7/head")
     local_remote = github_deploy.subprocess.run
     checked = []
