@@ -22,14 +22,13 @@ import dataclasses
 import hashlib
 import json
 import os
-from urllib.parse import urlparse
 
-import aiohttp
 from cachetools import TTLCache
 from langchain_core.tools import StructuredTool, tool
 from slack_sdk.web.async_client import AsyncWebClient
 
 from api.ses import rejected_code, send_mime
+from api.slack import download_file
 from app.draft_revise import is_verbatim, mode_block
 from service.ops_mail import mime, store
 from service.ops_mail.draft import (
@@ -270,15 +269,7 @@ def get_draft_ops_mail_tool(
 
 async def _download(token: str, file: SlackFile) -> mime.Attachment:
     """슬랙에 올라온 파일을 내려받습니다. 봇 토큰에 files:read 가 있어야 합니다."""
-    # 봇 토큰을 싣고 가니 슬랙 파일 서버가 아니면 가지 않는다.
-    if urlparse(file.url).hostname != "files.slack.com":
-        raise ValueError(f"슬랙 파일이 아닙니다: {file.name}")
-    async with aiohttp.ClientSession() as session:
-        async with session.get(
-            file.url, headers={"Authorization": f"Bearer {token}"}
-        ) as response:
-            response.raise_for_status()
-            data = await response.read()
+    data = await download_file(file.url, token)
     return mime.Attachment(filename=file.name, content_type=file.mimetype, data=data)
 
 

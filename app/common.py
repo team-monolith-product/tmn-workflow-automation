@@ -786,17 +786,25 @@ async def run_slack_agent(
         {"messages": [{"role": "user", "content": question}]},
         {"callbacks": [status], "recursion_limit": recursion_limit},
     )
-    text = response["messages"][-1].text or "(응답할 내용이 없습니다.)"
+    await send_slack_answer(say, thread_ts, response["messages"][-1].text)
+
+
+async def send_slack_answer(say, thread_ts: str, text: str) -> None:
+    if not text.strip():
+        text = "(응답할 내용이 없습니다.)"
     while text:
         end = min(3000, len(text))
         if len(text) > end:
             end = text.rfind("\n", 0, end) + 1 or end
         chunk, text = text[:end], text[end:]
+        if not chunk.strip():
+            continue
         await say(
             {
+                "text": chunk,
                 "blocks": [
                     {"type": "section", "text": {"type": "mrkdwn", "text": chunk}}
-                ]
+                ],
             },
             thread_ts=thread_ts,
         )
