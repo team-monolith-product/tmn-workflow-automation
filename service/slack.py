@@ -126,6 +126,15 @@ async def slack_users_list(client: AsyncWebClient) -> dict[str, Any]:
     return result
 
 
+async def get_users_by_email(slack_client: AsyncWebClient) -> dict[str, dict]:
+    users = await slack_users_list(slack_client)
+    return {
+        member["profile"]["email"]: member
+        for member in users["members"]
+        if (member.get("profile") or {}).get("email")
+    }
+
+
 async def get_email_to_user_id_async(slack_client: AsyncWebClient) -> dict[str, str]:
     """캐시된 전체 사용자 목록에서 이메일 → Slack UID 매핑을 만듭니다.
 
@@ -134,12 +143,8 @@ async def get_email_to_user_id_async(slack_client: AsyncWebClient) -> dict[str, 
     Returns:
         dict[str, str]: 이메일과 Slack User ID 매핑
     """
-    users = await slack_users_list(slack_client)
-    return {
-        member["profile"]["email"]: member["id"]
-        for member in users["members"]
-        if (member.get("profile") or {}).get("email")
-    }
+    users = await get_users_by_email(slack_client)
+    return {email: member["id"] for email, member in users.items()}
 
 
 def get_user_id_to_user_info(
@@ -155,21 +160,4 @@ def get_user_id_to_user_info(
     """
     return {
         user_id: slack_client.users_info(user=user_id)["user"] for user_id in user_ids
-    }
-
-
-async def get_user_id_to_user_info_async(
-    slack_client: AsyncWebClient,
-    user_ids: list[str],
-) -> dict[str, Any]:
-    """
-    Args:
-        slack_client (AsyncWebClient): Slack WebClient
-        user_ids (list[str]): 사용자 ID 목록
-    Returns:
-        dict[str, Any]: 사용자 ID와 사용자 정보 매핑
-    """
-    return {
-        user_id: (await slack_client.users_info(user=user_id))["user"]
-        for user_id in user_ids
     }

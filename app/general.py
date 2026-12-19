@@ -14,7 +14,7 @@ from slack_sdk.web.async_client import AsyncWebClient
 from service.config import Squad, load_config
 from service.slack_task_list import find_channel_task_list
 
-from . import analyze_oom, route_bug, route_dev_env_infra_bug
+from . import analyze_oom, route_bug
 from .common import (
     answer,
     get_create_notion_follow_up_task_tool,
@@ -316,10 +316,9 @@ SLACK_DAILY_SCRUM_CANVAS_ID = "F05S8Q78CGZ"
 SLACK_BUG_REPORT_CHANNEL_ID = "C07A5HVG6UR"
 SLACK_DEV_ENV_INFRA_BUG_CHANNEL_ID = "C096HGFDFM1"
 
-# 버그 신고 채널은 제품별로 나뉘어 있으므로, 채널이 곧 제품이다.
-# 값은 service.teams.PRODUCT_USERGROUP_IDS 의 키와 같아야 한다.
 BUG_REPORT_CHANNEL_TO_PRODUCT = {
     SLACK_BUG_REPORT_CHANNEL_ID: "코들",
+    SLACK_DEV_ENV_INFRA_BUG_CHANNEL_ID: None,
 }
 
 USER_ID_TO_LAST_HUDDLE_JOINED_AT = {}
@@ -402,11 +401,6 @@ def register_general_handlers(app):
 
     @app.event("message")
     async def message(body, say):
-        """
-        DM으로 받은 질문에 답하고,
-        버그 신고 채널에 올라오는 메시지를 LLM으로 분석하여
-        Notion에 버그 작업을 생성하고, 시급한 경우 담당 그룹을 태그합니다.
-        """
         if is_duplicate_event(body):
             return
 
@@ -432,37 +426,12 @@ def register_general_handlers(app):
                 ROBOT_INSTRUCTIONS,
             )
         elif channel in BUG_REPORT_CHANNEL_TO_PRODUCT:
-            # 메시지 편집 이벤트 필터링
-            subtype = event.get("subtype")
-            print(f"Subtype: {subtype}")
-            if subtype != "bot_message":
-                print("Skipping non-bot message")
+            if event.get("subtype") != "bot_message":
                 return
-
-            thread_ts = event.get("thread_ts")
-            message_ts = event.get("ts")
-            print(f"Thread TS: {thread_ts}, Message TS: {message_ts}")
-
-            if thread_ts is None or thread_ts == message_ts:
-                print("Routing bug report")
+            if event.get("thread_ts") in (None, event.get("ts")):
                 await route_bug.route_bug(
                     app.client, body, BUG_REPORT_CHANNEL_TO_PRODUCT[channel]
                 )
-        elif channel == SLACK_DEV_ENV_INFRA_BUG_CHANNEL_ID:
-            # 메시지 편집 이벤트 필터링
-            subtype = event.get("subtype")
-            print(f"Subtype: {subtype}")
-            if subtype != "bot_message":
-                print("Skipping non-bot message")
-                return
-
-            thread_ts = event.get("thread_ts")
-            message_ts = event.get("ts")
-            print(f"Thread TS: {thread_ts}, Message TS: {message_ts}")
-
-            if thread_ts is None or thread_ts == message_ts:
-                print("Routing dev env infra bug report")
-                await route_dev_env_infra_bug.route_dev_env_infra_bug(app.client, body)
 
     # 자동화 작업 표 — 단일 진입 커맨드 `/wa <작업>` 로 라우팅한다.
     # 슬랙 앱 UI 에는 `/wa` 하나만 등록하면 되고, 새 작업은 이 표에 한 줄만 추가한다.

@@ -1,15 +1,21 @@
 """버그 신고 담당자 선정 로직 테스트"""
 
-from unittest.mock import MagicMock, patch
+import json
+import threading
+from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
+
+from app import route_bug
 from app.route_bug import (
     KNOWLEDGE_ACTOR,
     TeamAndPriority,
     extract_team_and_priority_from_report_text,
     query_knowledge,
-    select_assignee_email,
-    select_candidate_emails,
 )
+from service import bug_assignment, slack
+from service.bug_assignment import select_assignee_email, select_candidate_emails
+from service.teams import PRODUCT_USERGROUP_IDS, TEAM_USERGROUP_IDS
 
 TEAM_TO_EMAILS = {
     "fe": ["shc@team-mono.com", "kbc@team-mono.com"],
@@ -170,3 +176,80 @@ class TestSelectAssigneeEmail:
         )
 
         assert assignee_email == "lch@team-mono.com"
+
+
+@pytest.mark.parametrize(
+    ("product", "prefix", "assignee"),
+    [
+        ("코들", "workflow_automation/bug_assigment_time_list", "fe"),
+        (None, "workflow_automation/dev_env_infra_bug_assigment_time_list", "ie"),
+    ],
+)
+async def test_routes_report_without_blocking_or_mixing_history(
+    monkeypatch, product, prefix, assignee
+):
+    loop_thread = threading.get_ident()
+
+    def working():
+        assert threading.get_ident() != loop_thread
+        return ["ie@example.com"]
+
+    classify = AsyncMock(return_value=("fe", "보통"))
+    monkeypatch.setattr(route_bug, "get_working_emails", working)
+    monkeypatch.setattr(
+        route_bug, "extract_team_and_priority_from_report_text", classify
+    )
+    monkeypatch.setattr(slack, "_cache_slack_users", {})
+    client = AsyncMock()
+    client.users_list.return_value = {
+        "members": [
+            {"id": name, "real_name": name, "profile": {"email": f"{name}@example.com"}}
+            for name in ("fe", "ie")
+        ]
+    }
+    groups = {
+        TEAM_USERGROUP_IDS["fe"]: ["fe"],
+        TEAM_USERGROUP_IDS["ie"]: ["ie"],
+        PRODUCT_USERGROUP_IDS["코들"]: ["fe"],
+    }
+    client.usergroups_users_list.side_effect = lambda usergroup: {
+        "users": groups.get(usergroup, [])
+    }
+
+    now = 10 * bug_assignment.WEEK
+    monkeypatch.setattr(bug_assignment, "time", MagicMock(time=lambda: now))
+    pipe = MagicMock()
+    pipe.mget = AsyncMock(
+        return_value=[json.dumps([0, now - bug_assignment.WEEK, now - 1])] * 2
+    )
+
+    async def transaction(callback, *keys, value_from_callable):
+        assert value_from_callable
+        assert set(keys) == {f"{prefix}/fe@example.com", f"{prefix}/ie@example.com"}
+        return await callback(pipe)
+
+    with patch.object(bug_assignment.Redis, "from_url") as connect:
+        connect.return_value.__aenter__.return_value.transaction = transaction
+        await route_bug.route_bug(
+            client, {"event": {"channel": "C1", "text": "신고", "ts": "42"}}, product
+        )
+
+    if product is None:
+        classify.assert_not_awaited()
+        assert client.usergroups_users_list.await_count == 3
+    else:
+        classify.assert_awaited_once_with("신고")
+    pipe.mget.assert_awaited_once()
+    pipe.multi.assert_called_once()
+    pipe.set.assert_called_once_with(
+        f"{prefix}/{assignee}@example.com",
+        json.dumps([now - bug_assignment.WEEK, now - 1, now]),
+        ex=4 * bug_assignment.WEEK,
+    )
+    client.users_info.assert_not_awaited()
+    client.chat_postMessage.assert_awaited_once()
+    reply = client.chat_postMessage.await_args.kwargs
+    assert reply["channel"] == "C1"
+    assert reply["thread_ts"] == "42"
+    assert f"<@{assignee}>" in reply["text"]
+    assert "최근 1회" in reply["text"]

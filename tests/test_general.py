@@ -178,6 +178,27 @@ class TestGeneralBotDirectMessage:
         assert not mock_answer.called
 
 
+@pytest.mark.parametrize(
+    ("channel", "product"),
+    [
+        (general.SLACK_BUG_REPORT_CHANNEL_ID, "코들"),
+        (general.SLACK_DEV_ENV_INFRA_BUG_CHANNEL_ID, None),
+    ],
+)
+async def test_only_routes_top_level_bot_reports(channel, product):
+    app = build_general_app()
+    event = dm_event(
+        channel_type="channel", channel=channel, ts="100.1", subtype="bot_message"
+    )
+    with patch("app.general.route_bug.route_bug") as route:
+        await dispatch(app, dict(event, thread_ts="99.9"))
+        await dispatch(app, dict(event, subtype="message_changed"))
+        route.assert_not_awaited()
+        await dispatch(app, event)
+        route.assert_awaited_once()
+        assert route.await_args.args[2] == product
+
+
 async def test_athena_tool_posts_result_to_thread():
     """로봇의 Athena 도구는 결과 표를 질문 스레드에 올린다"""
     notion_factories = {
