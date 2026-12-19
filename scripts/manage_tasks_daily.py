@@ -6,18 +6,19 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 import argparse
 import os
 from collections import defaultdict
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta
+from typing import Literal
 
 from dotenv import load_dotenv
+from langchain_openai import ChatOpenAI
 from notion_client import Client as NotionClient
-from openai import OpenAI
+from pydantic import BaseModel, Field
 from slack_sdk import WebClient
 
 from api.wantedspace import get_workevent
 from service.business_days import count_business_days, get_nth_business_day_from
 from service.config import NotionDBConfig, load_config
-from service.llm import DEFAULT_MODEL
+from service.llm import DEFAULT_MODEL, RESPONSES_OUTPUT_VERSION
 from service.notion_transport import get_notion_client
 from service.slack import get_email_to_user_id
 
@@ -544,6 +545,16 @@ def alert_no_후속_작업(
         slack_client.chat_postMessage(channel=channel_id, text=text)
 
 
+class ScheduleEvaluation(BaseModel):
+    status: Literal["가능", "불가능", "주의필요"]
+    analysis: str = Field(
+        description="문제가 되는 부분만 간결하게 1-2문장으로 설명. 정상인 부분은 언급하지 않음"
+    )
+    suggestion: str | None = Field(
+        description="일정 조정이 필요한 경우 구체적인 제안, 필요 없으면 null"
+    )
+
+
 @_register
 def alert_schedule_feasibility(
     notion: NotionClient,
@@ -644,46 +655,37 @@ def alert_schedule_feasibility(
         tasks_text = _format_tasks_for_llm(tasks, today)
         eval_targets.append((assignee_email, assignee_name, tasks, tasks_text))
 
-    def evaluate_single(target):
-        assignee_email, assignee_name, tasks, tasks_text = target
-        evaluation = _evaluate_schedule_with_llm(assignee_name, tasks_text)
-        return assignee_email, assignee_name, tasks, tasks_text, evaluation
+    if not eval_targets:
+        return
 
-    # 병렬로 LLM 평가 실행
-    with ThreadPoolExecutor(max_workers=5) as executor:
-        futures = {executor.submit(evaluate_single, t): t for t in eval_targets}
+    evaluator = ChatOpenAI(
+        model=DEFAULT_MODEL,
+        reasoning_effort="medium",
+        output_version=RESPONSES_OUTPUT_VERSION,
+    ).with_structured_output(ScheduleEvaluation, strict=True)
+    prompts = [_schedule_messages(name, text) for _, name, _, text in eval_targets]
+    for index, evaluation in evaluator.batch_as_completed(
+        prompts, config={"max_concurrency": 5}
+    ):
+        assignee_email, assignee_name, tasks, tasks_text = eval_targets[index]
+        if dry_run:
+            print(f"\n[dry-run] === {assignee_name} ({len(tasks)}개 작업) ===")
+            print(tasks_text)
+            print(f"[dry-run] 평가 결과: {evaluation.status}")
+            print(evaluation.analysis)
+            print(evaluation.suggestion or "없음")
 
-        for future in as_completed(futures):
-            assignee_email, assignee_name, tasks, tasks_text, evaluation = (
-                future.result()
+        if evaluation.status != "가능":
+            _send_schedule_alert(
+                slack_client,
+                channel_id,
+                assignee_email,
+                assignee_name,
+                evaluation,
+                tasks,
+                email_to_user_id,
+                dry_run,
             )
-
-            if dry_run:
-                print(f"\n[dry-run] === {assignee_name} ({len(tasks)}개 작업) ===")
-                print(tasks_text)
-                status = (
-                    "가능"
-                    if evaluation["is_feasible"] is True
-                    else (
-                        "불가능" if evaluation["is_feasible"] is False else "주의필요"
-                    )
-                )
-                print(f"[dry-run] 평가 결과: {status}")
-                print(evaluation["full_response"])
-                print()
-
-            # 실현 불가능하거나 주의 필요한 경우에만 알림
-            if evaluation["is_feasible"] is not True:
-                _send_schedule_alert(
-                    slack_client,
-                    channel_id,
-                    assignee_email,
-                    assignee_name,
-                    evaluation,
-                    tasks,
-                    email_to_user_id,
-                    dry_run,
-                )
 
 
 def _extract_task_info(result: dict, props) -> dict:
@@ -798,10 +800,7 @@ def _format_tasks_for_llm(tasks: list[dict], today) -> str:
     return "\n".join(lines)
 
 
-def _evaluate_schedule_with_llm(assignee_name: str, tasks_text: str) -> dict:
-    """LLM을 사용하여 일정 실현 가능성 평가"""
-    client = OpenAI()
-
+def _schedule_messages(assignee_name: str, tasks_text: str) -> list[dict[str, str]]:
     system_prompt = """당신은 프로젝트 매니저로서 팀원의 일정 실현 가능성을 평가합니다.
 
 중요: 영업일 기준으로 평가
@@ -820,11 +819,6 @@ def _evaluate_schedule_with_llm(assignee_name: str, tasks_text: str) -> dict:
 - "주의필요": 핵심 작업 기간이 2개 동시에 겹치고, 그 기간이 영업일 기준 3일 이상일 때
 - "가능": 그 외 모든 경우 (리뷰 기간 겹침, 순차 배치 등은 모두 정상)
 
-응답 형식 (반드시 첫 줄에 판정 결과를 명시):
-실현가능여부: [가능/불가능/주의필요]
-분석: [문제가 되는 부분만 간결하게 1-2문장으로 설명. 정상인 부분(리뷰 기간 겹침, 순차 배치 등)은 언급하지 않음]
-제안: [일정 조정이 필요한 경우 구체적인 제안, 필요 없으면 "없음"]
-
 주의: Slack 포맷팅 규칙 - **bold**가 아니라 *bold* 사용. 마크다운 문법 사용 금지."""
 
     user_prompt = f"""담당자: {assignee_name}
@@ -834,28 +828,10 @@ def _evaluate_schedule_with_llm(assignee_name: str, tasks_text: str) -> dict:
 
 위 담당자의 일정 실현 가능성을 평가해주세요."""
 
-    response = client.chat.completions.create(
-        model=DEFAULT_MODEL,
-        reasoning_effort="medium",
-        messages=[
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_prompt},
-        ],
-    )
-
-    response_text = response.choices[0].message.content or ""
-
-    first_line = response_text.split("\n")[0]
-    is_feasible = True
-    if "불가능" in first_line:
-        is_feasible = False
-    elif "주의필요" in first_line:
-        is_feasible = None
-
-    return {
-        "is_feasible": is_feasible,
-        "full_response": response_text,
-    }
+    return [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": user_prompt},
+    ]
 
 
 def _send_schedule_alert(
@@ -863,7 +839,7 @@ def _send_schedule_alert(
     channel_id: str,
     assignee_email: str,
     assignee_name: str,
-    evaluation: dict,
+    evaluation: ScheduleEvaluation,
     tasks: list[dict],
     email_to_user_id: dict,
     dry_run: bool = False,
@@ -876,7 +852,7 @@ def _send_schedule_alert(
     )
 
     # 메인 메시지: 간단한 경고 + 멘션
-    if evaluation["is_feasible"] is False:
+    if evaluation.status == "불가능":
         main_message = f"🚨 *일정 실현 불가능* - {mention}"
     else:
         main_message = f"⚠️ *일정 주의 필요* - {mention}"
@@ -896,35 +872,13 @@ def _send_schedule_alert(
 
     task_list_text = "\n".join(task_summary)
 
-    # AI 응답 파싱
-    full_response = evaluation["full_response"]
-    analysis = ""
-    suggestion = ""
-
-    for line in full_response.split("\n"):
-        line_stripped = line.strip()
-        if line_stripped.startswith("분석:"):
-            analysis = line_stripped[3:].strip()
-        elif line_stripped.startswith("제안:"):
-            suggestion = line_stripped[3:].strip()
-
-    # 스레드 메시지 구성
-    thread_parts = [
-        f"*현재 작업 ({len(tasks)}개):*",
-        task_list_text,
-        "",
-        f"*분석:* {analysis}" if analysis else "",
-    ]
-
-    # 제안이 있고 "없음"이 아닌 경우만 표시
-    if suggestion and suggestion != "없음":
-        thread_parts.append("")
-        thread_parts.append(f"*제안:* {suggestion}")
-
-    thread_parts.append("")
-    thread_parts.append("일정 조정이 필요하면 로봇에게 요청해주세요.")
-
-    thread_message = "\n".join(line for line in thread_parts if line is not None)
+    thread_parts = [f"*현재 작업 ({len(tasks)}개):*", task_list_text]
+    if evaluation.analysis:
+        thread_parts.extend(["", f"*분석:* {evaluation.analysis}"])
+    if evaluation.suggestion:
+        thread_parts.extend(["", f"*제안:* {evaluation.suggestion}"])
+    thread_parts.extend(["", "일정 조정이 필요하면 로봇에게 요청해주세요."])
+    thread_message = "\n".join(thread_parts)
 
     if dry_run:
         print(f"[dry-run] 메인 메시지 (채널: {channel_id}):")
