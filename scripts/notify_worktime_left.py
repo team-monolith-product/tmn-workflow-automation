@@ -7,6 +7,7 @@ import argparse
 import calendar
 import os
 import time
+from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 
 import tabulate
@@ -15,7 +16,7 @@ from slack_sdk import WebClient
 
 from api.wantedspace import get_workevent, get_worktime
 from service.holidays import get_public_holidays
-from service.slack import get_email_to_user_id, get_user_id_to_user_info
+from service.slack import get_users_by_email
 
 KST = timezone(timedelta(hours=9))
 
@@ -58,14 +59,13 @@ def main():
 
     slack_client = WebClient(token=os.environ.get("SLACK_BOT_TOKEN"))
 
-    # 1) Slack 이메일→사용자ID 매핑
-    email_to_user_id = get_email_to_user_id(slack_client)
+    users = get_users_by_email(slack_client)
 
     # 오늘(시분초=0)
     today = datetime.now(KST).replace(hour=0, minute=0, second=0, microsecond=0)
 
     # 2) 이번 달 1일부터 "어제"까지 근무시간(WorkTime) 조회
-    email_to_worktime = {}
+    email_to_worktime: dict[str, int] = defaultdict(int)
     for day in range(1, today.day):
         date_str = today.replace(day=day).strftime("%Y-%m-%d")
         time.sleep(2)  # rate-limit 대비
@@ -73,8 +73,7 @@ def main():
         for result in worktime_data.get("results", []):
             email = result.get("email")
             if email:
-                prev_val = email_to_worktime.get(email, 0)
-                email_to_worktime[email] = prev_val + result.get("wk_time", 0)
+                email_to_worktime[email.casefold()] += result.get("wk_time", 0)
 
     # 3) 월간 총 요구 근무시간 (평일 x 8h, 공휴일 제외)
     year, month = today.year, today.month
@@ -86,31 +85,24 @@ def main():
         if dt.weekday() < 5 and dt.strftime("%Y-%m-%d") not in holidays:
             total_required_worktime += REQUIRED_DAILY_MINUTES
 
-    # 4) Slack 사용자 상세정보
-    user_id_to_user_info = get_user_id_to_user_info(
-        slack_client, list(email_to_user_id.values())
-    )
+    events_by_email: dict[str, list[dict]] = defaultdict(list)
+    workevent = get_workevent(date=f"{year}-{month:02d}-01", type="month")
+    for event in workevent["results"]:
+        if email := event.get("email"):
+            events_by_email[email.casefold()].append(event)
 
-    # 5) 사용자별 로직 → ASCII 테이블
     table_data = []
-    for email, user_id in email_to_user_id.items():
-        if not user_id:
-            continue
-        user_info = user_id_to_user_info.get(user_id, {})
-        real_name = user_info.get("real_name", "")
-        if not real_name:
-            continue
-        if real_name in EXCLUDED_NAMES:
+    for email, user_info in users.items():
+        real_name = user_info.get("real_name")
+        if not user_info["id"] or not real_name or real_name in EXCLUDED_NAMES:
             continue
 
         # 이미 근무한 시간(분)
-        actual_worktime = email_to_worktime.get(email, 0)
+        key = email.casefold()
+        actual_worktime = email_to_worktime[key]
 
         # 휴가 (이미 사용, 오늘, 미래)
-        workevent = get_workevent(
-            date=f"{year}-{month:02d}-01", type="month", email=email
-        )
-        daily_vac_map = get_daily_vacation_map(year, month, workevent)
+        daily_vac_map = get_daily_vacation_map(year, month, events_by_email[key])
         vac_info = get_monthly_vacation_breakdown(year, month, daily_vac_map)
         used_vac = vac_info["used_days"]
         today_vac = vac_info["today_days"]
@@ -246,7 +238,9 @@ def get_monthly_vacation_breakdown(
     }
 
 
-def get_daily_vacation_map(year: int, month: int, workevent: dict) -> dict[int, float]:
+def get_daily_vacation_map(
+    year: int, month: int, events: list[dict]
+) -> dict[int, float]:
     """
     일자별 휴가 fraction -> { 1: 0.5, 2:1.0, ...}
     """
@@ -255,43 +249,37 @@ def get_daily_vacation_map(year: int, month: int, workevent: dict) -> dict[int, 
     last_day_dt = datetime(year, month, last_day)
     day_to_vac = dict.fromkeys(range(1, last_day + 1), 0.0)
 
-    try:
-        results = workevent.get("results", [])
-        for ev in results:
-            s_str = ev.get("wk_start_date")
-            e_str = ev.get("wk_end_date")
-            counted = float(ev.get("wk_counted_days", 0.0))
-            if not s_str or not e_str:
-                continue
+    for ev in events:
+        s_str = ev.get("wk_start_date")
+        e_str = ev.get("wk_end_date")
+        counted = float(ev.get("wk_counted_days", 0.0))
+        if not s_str or not e_str:
+            continue
 
-            s_dt = datetime.strptime(s_str, "%Y-%m-%d")
-            e_dt = datetime.strptime(e_str, "%Y-%m-%d")
+        s_dt = datetime.strptime(s_str, "%Y-%m-%d")
+        e_dt = datetime.strptime(e_str, "%Y-%m-%d")
 
-            if e_dt < first_day_dt or s_dt > last_day_dt:
-                continue
+        if e_dt < first_day_dt or s_dt > last_day_dt:
+            continue
 
-            # 평일(월~금)만 계산
-            weekday_count = 0
-            dt_cursor = s_dt
-            while dt_cursor <= e_dt:
-                if dt_cursor.weekday() < 5:
-                    weekday_count += 1
-                dt_cursor += timedelta(days=1)
+        # 평일(월~금)만 계산
+        weekday_count = 0
+        dt_cursor = s_dt
+        while dt_cursor <= e_dt:
+            if dt_cursor.weekday() < 5:
+                weekday_count += 1
+            dt_cursor += timedelta(days=1)
 
-            if weekday_count <= 0:
-                continue
+        if weekday_count <= 0:
+            continue
 
-            per_day_fraction = counted / weekday_count
-            dt_cursor = s_dt
-            while dt_cursor <= e_dt:
-                if first_day_dt <= dt_cursor <= last_day_dt and dt_cursor.weekday() < 5:
-                    d_day = dt_cursor.day
-                    day_to_vac[d_day] = min(day_to_vac[d_day] + per_day_fraction, 1.0)
-                dt_cursor += timedelta(days=1)
-
-    except Exception as e:
-        print("[ERROR] in get_daily_vacation_map:", e)
-        print("workevent:", workevent)
+        per_day_fraction = counted / weekday_count
+        dt_cursor = s_dt
+        while dt_cursor <= e_dt:
+            if first_day_dt <= dt_cursor <= last_day_dt and dt_cursor.weekday() < 5:
+                d_day = dt_cursor.day
+                day_to_vac[d_day] = min(day_to_vac[d_day] + per_day_fraction, 1.0)
+            dt_cursor += timedelta(days=1)
 
     return day_to_vac
 
