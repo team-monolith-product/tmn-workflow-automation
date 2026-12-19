@@ -17,7 +17,6 @@ from app.hackathon_inquiry import (
     remind_unconfirmed,
     sync_consult_comments,
 )
-from app.justin import register_justin_handlers
 from app.knowledge import register_knowledge_middleware
 from app.ops_mail import register_ops_mail_handlers
 from app.sms import register_sms_handlers
@@ -55,7 +54,6 @@ sentry_sdk.init(
 # 앱 초기화
 app = AsyncApp(token=os.environ.get("SLACK_BOT_TOKEN"))
 app_contents = AsyncApp(token=os.environ.get("SLACK_BOT_TOKEN_CONTENTS"))
-app_justin = AsyncApp(token=os.environ.get("SLACK_BOT_TOKEN_JUSTIN"))
 
 # 이벤트 핸들러 등록
 register_general_handlers(app)
@@ -68,7 +66,6 @@ register_knowledge_middleware(app)
 register_sms_handlers(app, revise=get_draft_revise(app))
 register_ops_mail_handlers(app, revise=get_draft_revise(app))
 register_contents_handlers(app_contents)
-register_justin_handlers(app_justin)
 
 
 async def main():
@@ -96,21 +93,13 @@ async def main():
         )
 
     # Async Socket Mode Handler (즉시 ack로 이벤트 재전송 방지)
-    handler = AsyncImmediateAckSocketModeHandler(app, os.environ["SLACK_APP_TOKEN"])
-    bot_coroutine = handler.start_async()
-
-    contents_coroutine = AsyncImmediateAckSocketModeHandler(
-        app_contents, os.environ["SLACK_APP_TOKEN_CONTENTS"]
-    ).start_async()
-
-    justin_coroutine = AsyncImmediateAckSocketModeHandler(
-        app_justin, os.environ["SLACK_APP_TOKEN_JUSTIN"]
-    ).start_async()
-
     await asyncio.gather(
-        bot_coroutine,
-        contents_coroutine,
-        justin_coroutine,
+        AsyncImmediateAckSocketModeHandler(
+            app, os.environ["SLACK_APP_TOKEN"]
+        ).start_async(),
+        AsyncImmediateAckSocketModeHandler(
+            app_contents, os.environ["SLACK_APP_TOKEN_CONTENTS"]
+        ).start_async(),
     )
 
 

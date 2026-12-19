@@ -197,15 +197,6 @@ scheduled_jobs:
       minute: "*/10"
     business_day_only: false
 
-  - name: validate_customer_reports
-    module: scripts.validate_customer_reports
-    function: main
-    cron:
-      hour: 8
-      minute: 0
-      day_of_week: mon-fri
-    business_day_only: true
-
   - name: manage_tasks_daily
     module: scripts.manage_tasks_daily
     function: main
