@@ -16,6 +16,7 @@ from app.tools.athena_tools import (
     format_query_results_as_markdown,
     get_execute_athena_query_tool,
 )
+from app.tools.python_tools import get_execute_python_tool
 from app.tools.redash_tools import (
     list_redash_dashboards,
     read_redash_dashboard,
@@ -122,6 +123,16 @@ async def test_dashboard_sql_reaches_athena(redash_server, athena_server):
         "/query-executions/job",
         "/query-executions/job/results?MaxResults=1000",
     ]
+
+
+async def test_python_tool_reads_athena_rows(athena_server):
+    result = await get_execute_python_tool().ainvoke({"code": f"""
+rows = execute_athena_query({SQL!r}, database="analytics")["ResultSet"]["Rows"]
+print([row["Data"][1]["VarCharValue"] for row in rows[1:]])
+"""})
+    assert "['Alice', 'Bob']" in result
+    assert athena_server[0]["QueryString"] == SQL
+    assert athena_server[0]["QueryExecutionContext"] == {"Database": "analytics"}
 
 
 async def test_dashboard_search_and_empty_list(redash_server):
