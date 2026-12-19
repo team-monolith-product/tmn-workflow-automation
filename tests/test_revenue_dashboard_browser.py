@@ -122,12 +122,12 @@ def test_original_dashboard_interactions_with_database_paging(
             "aria-pressed", "true"
         )
         page.locator('#mMode [data-mode="bars"]').click()
-        page.screenshot(path="/tmp/revenue-restored-desktop.png", full_page=True)
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         page.set_viewport_size({"width": 390, "height": 844})
-        page.screenshot(path="/tmp/revenue-restored-mobile.png", full_page=True)
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         page.locator("#themeBtn").click()
-        page.screenshot(path="/tmp/revenue-restored-dark.png", full_page=True)
+        expect(page.locator("html")).to_have_attribute("data-theme", "dark")
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         assert any("page=2" in query for query in requests)
         assert not errors, errors
         page.set_viewport_size({"width": 1440, "height": 1000})

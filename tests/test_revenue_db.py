@@ -24,13 +24,13 @@ def test_replace_is_idempotent_and_reflects_deletions(revenue_database):
         batch.replace_rows(conn, rows)
     assert len(transactions()) == 5
     replacement = [dict(rows[0], amount=Decimal("0.123456")), rows[0]]
-    with connect() as conn:
-        batch.replace_rows(conn, replacement)
-    assert len(transactions()) == 2
-    assert {r["amount"] for r in transactions()} == {
-        Decimal("0.123456"),
-        Decimal(1000000),
-    }
+    for _ in range(2):
+        with connect() as conn:
+            batch.replace_rows(conn, replacement)
+        assert sorted(r["amount"] for r in transactions()) == [
+            Decimal("0.123456"),
+            Decimal(1000000),
+        ]
 
 
 def test_failed_insert_rolls_back_delete_and_retains_previous_snapshot(
