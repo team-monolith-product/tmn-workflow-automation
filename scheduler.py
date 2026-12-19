@@ -6,6 +6,7 @@ GitHub Actions 크론 워크플로우를 대체하여 슬랙 봇 프로세스 �
 
 import importlib
 from datetime import datetime, timedelta, timezone
+from functools import wraps
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
@@ -24,6 +25,7 @@ def _make_job_callable(func, job_name: str, business_day_only: bool):
     영업일 체크가 필요한 작업은 실행 전에 is_business_day()를 확인합니다.
     """
 
+    @wraps(func)
     def wrapper():
         if business_day_only:
             today = datetime.now(KST).date()
@@ -37,12 +39,7 @@ def _make_job_callable(func, job_name: str, business_day_only: bool):
     return wrapper
 
 
-def start_scheduler() -> AsyncIOScheduler:
-    """스케줄러를 생성하고 config.yaml의 작업을 등록한 뒤 시작
-
-    Returns:
-        AsyncIOScheduler: 시작한 스케줄러. 설정 밖의 작업을 더 걸 때 쓴다.
-    """
+def build_scheduler() -> AsyncIOScheduler:
     config = load_config()
     scheduler = AsyncIOScheduler(timezone=TIMEZONE)
 
@@ -57,6 +54,11 @@ def start_scheduler() -> AsyncIOScheduler:
         scheduler.add_job(wrapped, trigger, id=job_config.name, name=job_config.name)
         print(f"[scheduler] 작업 등록: {job_config.name} ({trigger})")
 
+    return scheduler
+
+
+def start_scheduler() -> AsyncIOScheduler:
+    scheduler = build_scheduler()
     scheduler.start()
-    print(f"[scheduler] {len(config.scheduled_jobs)}개 작업으로 스케줄러 시작")
+    print(f"[scheduler] {len(scheduler.get_jobs())}개 작업으로 스케줄러 시작")
     return scheduler

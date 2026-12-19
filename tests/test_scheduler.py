@@ -1,76 +1,43 @@
-from unittest.mock import MagicMock, patch
+from datetime import datetime
 
-import pytest
-
-import scheduler as scheduler_module
-from scheduler import _make_job_callable, start_scheduler
-from service.config import ScheduledJobConfig
+import scheduler
+from service.config import load_config
 
 
-class TestMakeJobCallable:
-    def test_business_day_only_skips_on_holiday(self):
-        """영업일이 아니면 함수를 실행하지 않는다"""
-        func = MagicMock()
-        wrapper = _make_job_callable(func, "test_job", business_day_only=True)
+def test_business_day_filter_only_applies_to_restricted_jobs(monkeypatch):
+    calls = []
 
-        with patch.object(scheduler_module, "is_business_day", return_value=False):
-            wrapper()
+    def run():
+        calls.append("ran")
 
-        func.assert_not_called()
-
-    def test_business_day_only_runs_on_business_day(self):
-        """영업일이면 함수를 실행한다"""
-        func = MagicMock()
-        wrapper = _make_job_callable(func, "test_job", business_day_only=True)
-
-        with patch.object(scheduler_module, "is_business_day", return_value=True):
-            wrapper()
-
-        func.assert_called_once()
-
-    def test_not_business_day_only_always_runs(self):
-        """business_day_only=False면 항상 실행한다"""
-        func = MagicMock()
-        wrapper = _make_job_callable(func, "test_job", business_day_only=False)
-
-        wrapper()
-
-        func.assert_called_once()
+    restricted = scheduler._make_job_callable(run, "weekday", True)
+    daily = scheduler._make_job_callable(run, "daily", False)
+    monkeypatch.setattr(scheduler, "is_business_day", lambda today: False)
+    restricted()
+    assert not calls
+    daily()
+    assert len(calls) == 1
+    monkeypatch.setattr(scheduler, "is_business_day", lambda today: True)
+    restricted()
+    assert len(calls) == 2
 
 
-class TestStartScheduler:
-    @pytest.mark.asyncio
-    async def test_registers_all_jobs(self):
-        """config의 모든 작업이 스케줄러에 등록된다"""
-        mock_module = MagicMock()
+def test_configured_jobs_are_registered_with_seoul_triggers(monkeypatch):
+    for key in ("SLACK_BOT_TOKEN", "WANTEDSPACE_API_KEY", "WANTEDSPACE_API_SECRET"):
+        monkeypatch.setenv(key, "local")
+    jobs = scheduler.build_scheduler().get_jobs()
+    configured = load_config().scheduled_jobs
+    assert configured
+    assert len(jobs) == len({job.id for job in jobs}) == len(configured)
+    by_id = {job.id: job for job in jobs}
+    for config in configured:
+        job = by_id[config.name]
+        assert job.func.__module__ == config.module
+        assert job.func.__name__ == config.function
+        assert str(job.trigger.timezone) == "Asia/Seoul"
 
-        mock_config = MagicMock()
-        mock_config.scheduled_jobs = [
-            ScheduledJobConfig(
-                name="test_job_1",
-                module="scripts.test1",
-                function="main",
-                cron={"hour": 9, "minute": 0, "day_of_week": "mon-fri"},
-                business_day_only=True,
-            ),
-            ScheduledJobConfig(
-                name="test_job_2",
-                module="scripts.test2",
-                function="main",
-                cron={"hour": 16, "minute": 0, "day_of_week": "mon-fri"},
-                business_day_only=False,
-            ),
-        ]
-
-        with (
-            patch.object(scheduler_module, "load_config", return_value=mock_config),
-            patch.object(
-                scheduler_module,
-                "importlib",
-                MagicMock(import_module=MagicMock(return_value=mock_module)),
-            ),
-        ):
-            start_scheduler()
-
-        # start_scheduler()가 에러 없이 완료되면 성공
-        # AsyncIOScheduler는 실제 이벤트 루프에서 동작 확인
+    friday = datetime(2026, 12, 18, 17, tzinfo=scheduler.KST)
+    trigger = by_id["post_scrum_message"].trigger
+    assert trigger.get_next_fire_time(None, friday) == datetime(
+        2026, 12, 21, 16, tzinfo=scheduler.KST
+    )
