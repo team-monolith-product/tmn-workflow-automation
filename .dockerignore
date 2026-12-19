@@ -1,1 +1,7 @@
 evaluations/
+.venv/
+.git/
+.env
+.pytest_cache/
+.ruff_cache/
+**/__pycache__/
