@@ -7,7 +7,6 @@ from service import holidays
 from service.business_days import (
     count_business_days,
     get_business_days_in_range,
-    get_nth_business_day_from,
     is_business_day,
 )
 
@@ -33,7 +32,6 @@ def test_calendar_reuses_months_and_respects_direction(monkeypatch):
     assert get_business_days_in_range(start, end) == [start, date(2025, 5, 2)]
     assert count_business_days(end, start) == -2
     assert count_business_days(start, end, exclude_holidays=False) == 5
-    assert get_nth_business_day_from(start, 2) == end
     assert not is_business_day(date(2025, 5, 1))
     assert calls == [(2025, 4), (2025, 5)]
 

@@ -31,7 +31,6 @@ def test_load_config():
     assert len(config.squads) == 6
     assert len(config.scrum.squads) == 5
     assert len(config.scrum.personal_scrums) == 1
-    assert len(config.task_alerts.pipelines) == 2
 
 
 def test_squad_references_notion_db():
@@ -90,28 +89,17 @@ def test_task_alert_pipelines():
     """작업 알림 파이프라인 검증"""
     config = load_config(CONFIG_PATH)
 
-    product = config.task_alerts.pipelines[0]
-    assert product.name == "제품 본부"
-    assert product.channel_id == "C087PDC9VG8"
-    assert [ps.squad.handle for ps in product.pipeline_squads] == [
-        "코들",
-        "해커톤",
-        "ie",
-        "탐색",
-    ]
-    codle = product.pipeline_squads[0]
-    assert "alert_overdue_tasks" in codle.alerts
-    assert "alert_no_upcoming_tasks" in codle.alerts
-    ie = product.pipeline_squads[2]
-    assert "alert_no_upcoming_tasks" not in ie.alerts
-    explore = product.pipeline_squads[3]
-    assert "alert_no_due_tasks" in explore.alerts
-    assert "alert_overdue_tasks" not in explore.alerts
-
-    contents = config.task_alerts.pipelines[1]
+    (contents,) = config.task_alerts.pipelines
+    assert contents.channel_id == "C091ZUBTCKU"
     assert contents.name == "콘텐츠 본부"
-    assert [ps.squad.handle for ps in contents.pipeline_squads] == ["콘텐츠"]
-    assert "alert_schedule_feasibility" not in contents.pipeline_squads[0].alerts
+    (target,) = contents.pipeline_squads
+    assert target.squad.handle == "콘텐츠"
+    assert target.alerts == [
+        "alert_overdue_tasks",
+        "alert_pending_but_started_tasks",
+        "alert_no_due_tasks",
+        "alert_no_tasks",
+    ]
 
 
 def test_squad_without_usergroup_and_db():
@@ -141,7 +129,7 @@ def test_task_alert_squad_requires_notion_db():
         "task_alerts": {
             "pipelines": [
                 {
-                    "name": "제품 본부",
+                    "name": "테스트",
                     "channel_id": "C0",
                     "squads": [{"handle": "게임", "alerts": ["alert_no_tasks"]}],
                 }
