@@ -13,6 +13,7 @@ from api import athena, redash
 load_dotenv()
 
 
+@pytest.mark.external
 @pytest.mark.skipif(
     not os.environ.get("REDASH_BASE_URL"),
     reason="REDASH_BASE_URL 환경 변수가 설정되지 않음 (integration 테스트는 실제 API 필요)",
@@ -79,6 +80,7 @@ class TestAthenaIntegration:
             print(f"✗ Athena 클라이언트 생성 실패: {e!s}")
             raise
 
+    @pytest.mark.external
     @pytest.mark.skip(
         reason="실제 쿼리 실행은 비용이 발생할 수 있으므로 기본적으로 스킵"
     )
