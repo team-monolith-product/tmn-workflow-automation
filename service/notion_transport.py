@@ -11,13 +11,14 @@
 동시성을 신경 쓰지 않아도 됩니다.
 """
 
+import os
 import threading
 import time
 
 import httpx
+from cachetools import cached
+from notion_client import Client
 
-# 초당 허용 호출 수. 한도가 평균 3회라 그 아래에 둡니다. 같은 토큰을 쓰는
-# 프로세스가 슬랙봇과 FastAPI 둘이라 각자 여기까지 쓰면 합이 한도에 닿습니다.
 REQUESTS_PER_SECOND = 2.5
 
 # 다시 칠 상태. 429는 한도 초과이고 5xx는 노션 쪽 일시 장애입니다.
@@ -63,11 +64,13 @@ class ThrottledTransport(httpx.HTTPTransport):
 
     def _wait_turn(self) -> None:
         """자기 차례가 올 때까지 기다립니다."""
-        with self._lock:
-            start = max(time.monotonic(), self._next_at)
-            self._next_at = start + self._interval
-        delay = start - time.monotonic()
-        if delay > 0:
+        while True:
+            with self._lock:
+                now = time.monotonic()
+                delay = self._next_at - now
+                if delay <= 0:
+                    self._next_at = now + self._interval
+                    return
             time.sleep(delay)
 
     def handle_request(self, request: httpx.Request) -> httpx.Response:
@@ -79,33 +82,37 @@ class ThrottledTransport(httpx.HTTPTransport):
             httpx.Response: 응답. 재시도를 다 쓰면 마지막 응답을 그대로
                 돌려줍니다. 호출자가 상태를 보고 올립니다
         """
+        read_only = request.method == "GET" or (
+            request.method == "POST"
+            and request.url.path.endswith(("/search", "/query"))
+        )
         for attempt in range(self._max_retries + 1):
             self._wait_turn()
             response = super().handle_request(request)
-            if (
-                response.status_code not in RETRY_STATUSES
-                or attempt == self._max_retries
+            if response.status_code not in RETRY_STATUSES or (
+                not read_only and response.status_code != 429
             ):
                 return response
 
             retry_after = response.headers.get("Retry-After")
-            response.read()
-            response.close()
-            time.sleep(
+            delay = (
                 float(retry_after) if retry_after else DEFAULT_RETRY_AFTER * 2**attempt
             )
+            if response.status_code == 429:
+                with self._lock:
+                    self._next_at = max(self._next_at, time.monotonic() + delay)
+            if attempt == self._max_retries:
+                return response
+            response.close()
+            if response.status_code != 429:
+                time.sleep(delay)
         return response
 
 
-def build_client(**kwargs) -> httpx.Client:
-    """한도를 지키는 httpx 클라이언트를 만듭니다.
-
-    notion_client.Client의 client 인자로 넘깁니다.
-
-    Args:
-        kwargs: ThrottledTransport에 넘길 인자
-
-    Returns:
-        httpx.Client: 모든 요청이 계량기를 지나는 클라이언트
-    """
-    return httpx.Client(transport=ThrottledTransport(**kwargs))
+@cached(cache={}, condition=threading.Condition())
+def get_notion_client() -> Client:
+    return Client(
+        auth=os.environ["NOTION_TOKEN"].strip(),
+        notion_version="2025-09-03",
+        client=httpx.Client(transport=ThrottledTransport()),
+    )

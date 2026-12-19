@@ -19,6 +19,7 @@ from service.business_days import get_nth_business_day_from
 from service.config import NotionDBConfig, load_config
 from service.holidays import get_public_holidays
 from service.llm import DEFAULT_MODEL
+from service.notion_transport import get_notion_client
 from service.slack import get_email_to_user_id
 
 # 환경 변수 로드
@@ -54,9 +55,7 @@ def _register(fn):
 
 def main(dry_run: bool = False):
     config = load_config()
-    notion = NotionClient(
-        auth=os.environ.get("NOTION_TOKEN"), notion_version="2025-09-03"
-    )
+    notion = get_notion_client()
     real_client = WebClient(token=os.environ.get("SLACK_BOT_TOKEN"))
     slack_client = DryRunSlackClient(real_client) if dry_run else real_client
 
@@ -961,9 +960,7 @@ def _send_schedule_alert(
 def run_schedule_feasibility_only(dry_run: bool = False):
     """일정 실현 가능성 평가만 실행 (테스트용)"""
     config = load_config()
-    notion = NotionClient(
-        auth=os.environ.get("NOTION_TOKEN"), notion_version="2025-09-03"
-    )
+    notion = get_notion_client()
     slack_client = WebClient(token=os.environ.get("SLACK_BOT_TOKEN"))
     email_to_user_id = get_email_to_user_id(slack_client)
 

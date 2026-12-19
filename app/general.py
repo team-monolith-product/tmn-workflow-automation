@@ -165,7 +165,8 @@ async def _build_tools(
         )
     else:
         create_tools = [
-            get_create_notion_task_tool(
+            await asyncio.to_thread(
+                get_create_notion_task_tool,
                 user_id,
                 slack_thread_url,
                 task_ds_id,
@@ -175,7 +176,11 @@ async def _build_tools(
             )
         ]
         if project_ds_id:
-            create_tools.append(get_create_notion_follow_up_task_tool(task_ds_id))
+            create_tools.append(
+                await asyncio.to_thread(
+                    get_create_notion_follow_up_task_tool, task_ds_id
+                )
+            )
         # 조회가 실패한 동안에는 등록 도구를 주지 않는다. 이미 등록된 채널을
         # 미등록으로 보고 켜면 아무도 안 읽는 리스트가 하나 더 만들어진다.
         if task_list_available:
@@ -183,7 +188,7 @@ async def _build_tools(
 
     notion_tools = [
         get_update_notion_task_deadline_tool(),
-        get_update_notion_task_status_tool(task_ds_id),
+        await asyncio.to_thread(get_update_notion_task_status_tool, task_ds_id),
         get_notion_page_tool(),
     ]
 

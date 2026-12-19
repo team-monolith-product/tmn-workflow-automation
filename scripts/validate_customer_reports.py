@@ -10,6 +10,7 @@ from dotenv import load_dotenv
 from notion_client import Client as NotionClient
 from slack_sdk import WebClient
 
+from service.notion_transport import get_notion_client
 from service.slack import get_email_to_user_id
 
 # 환경 변수 로드
@@ -21,9 +22,7 @@ CREATED_AFTER: str = "2026-02-24T00:00:00.000Z"
 
 
 def main(dry_run: bool = False):
-    notion = NotionClient(
-        auth=os.environ.get("NOTION_TOKEN"), notion_version="2025-09-03"
-    )
+    notion = get_notion_client()
     slack_client = WebClient(token=os.environ.get("SLACK_BOT_TOKEN_JUSTIN"))
 
     email_to_user_id = get_email_to_user_id(slack_client)

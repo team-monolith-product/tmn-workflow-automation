@@ -21,7 +21,6 @@ import os
 from datetime import datetime
 
 from dotenv import load_dotenv
-from notion_client import Client as NotionClient
 from slack_sdk import WebClient
 
 from service.hackathon_inquiry import (
@@ -33,14 +32,13 @@ from service.hackathon_inquiry import (
     is_vacation_profile,
 )
 from service.hackathon_leads import build_morning_report
+from service.notion_transport import get_notion_client
 
 load_dotenv()
 
 
 def main(dry_run: bool = False):
-    notion = NotionClient(
-        auth=os.environ["NOTION_TOKEN"].strip(), notion_version="2025-09-03"
-    )
+    notion = get_notion_client()
     slack_client = WebClient(token=os.environ["SLACK_BOT_TOKEN"])
 
     report = build_morning_report(notion, datetime.now(KST).date())

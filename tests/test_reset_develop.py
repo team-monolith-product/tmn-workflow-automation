@@ -163,7 +163,7 @@ def _reset_clients(monkeypatch):
     repo.get_pulls.return_value = []
     slack = MagicMock()
     monkeypatch.setattr("scripts.reset_develop.WebClient", lambda **kwargs: slack)
-    monkeypatch.setattr("scripts.reset_develop.NotionClient", MagicMock())
+    monkeypatch.setattr("scripts.reset_develop.get_notion_client", MagicMock())
     monkeypatch.setattr("scripts.reset_develop.get_email_to_user_id", lambda client: {})
     client = MagicMock()
     client.get_repo.return_value = repo

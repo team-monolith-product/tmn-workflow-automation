@@ -12,13 +12,19 @@ Usage:
     python migrate_quarterly_projects.py --rollback backup_20260104_123456.json
 """
 
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent.parent))
+
 import argparse
 import json
-import os
 from datetime import datetime
 
 from dotenv import load_dotenv
 from notion_client import Client as NotionClient
+
+from service.notion_transport import get_notion_client
 
 # 상수
 PROJECT_DATABASE_ID = "9df81e8ee45e4f49aceb402c084b3ac7"  # 프로젝트 데이터베이스 ID
@@ -588,10 +594,7 @@ def main():
     load_dotenv()
 
     # Notion 클라이언트 초기화
-    notion = NotionClient(
-        auth=os.environ.get("NOTION_TOKEN"),
-        notion_version="2025-09-03",
-    )
+    notion = get_notion_client()
 
     # 롤백 모드
     if args.rollback:
