@@ -8,14 +8,14 @@ import calendar
 import os
 import time
 from collections import defaultdict
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 import tabulate
 from dotenv import load_dotenv
 from slack_sdk import WebClient
 
 from api.wantedspace import get_workevent, get_worktime
-from service.holidays import get_public_holidays
+from service.business_days import get_business_days_in_range
 from service.slack import get_users_by_email
 
 KST = timezone(timedelta(hours=9))
@@ -40,7 +40,7 @@ EXCLUDED_NAMES: set[str] = {
 }
 
 
-def main():
+def main() -> None:
     """
     --dry-run 옵션이 주어지면 실제 메시지 전송 없이 콘솔에만 출력합니다.
 
@@ -57,14 +57,23 @@ def main():
     )
     args = parser.parse_args()
 
-    slack_client = WebClient(token=os.environ.get("SLACK_BOT_TOKEN"))
+    notify_worktime_left(
+        WebClient(token=os.environ.get("SLACK_BOT_TOKEN")),
+        datetime.now(KST).date(),
+        dry_run=args.dry_run,
+    )
 
+
+def notify_worktime_left(
+    slack_client: WebClient, today: date, *, dry_run: bool = False
+) -> None:
     users = get_users_by_email(slack_client)
+    month_start = today.replace(day=1)
+    month_end = today.replace(day=calendar.monthrange(today.year, today.month)[1])
+    business_days = get_business_days_in_range(
+        month_start, month_end + timedelta(days=1)
+    )
 
-    # 오늘(시분초=0)
-    today = datetime.now(KST).replace(hour=0, minute=0, second=0, microsecond=0)
-
-    # 2) 이번 달 1일부터 "어제"까지 근무시간(WorkTime) 조회
     email_to_worktime: dict[str, int] = defaultdict(int)
     for day in range(1, today.day):
         date_str = today.replace(day=day).strftime("%Y-%m-%d")
@@ -75,18 +84,8 @@ def main():
             if email:
                 email_to_worktime[email.casefold()] += result.get("wk_time", 0)
 
-    # 3) 월간 총 요구 근무시간 (평일 x 8h, 공휴일 제외)
-    year, month = today.year, today.month
-    holidays = get_public_holidays(year, month)
-    _, last_day = calendar.monthrange(year, month)
-    total_required_worktime = 0
-    for d in range(1, last_day + 1):
-        dt = today.replace(day=d)
-        if dt.weekday() < 5 and dt.strftime("%Y-%m-%d") not in holidays:
-            total_required_worktime += REQUIRED_DAILY_MINUTES
-
     events_by_email: dict[str, list[dict]] = defaultdict(list)
-    workevent = get_workevent(date=f"{year}-{month:02d}-01", type="month")
+    workevent = get_workevent(date=month_start.isoformat(), type="month")
     for event in workevent["results"]:
         if email := event.get("email"):
             events_by_email[email.casefold()].append(event)
@@ -97,60 +96,16 @@ def main():
         if not user_info["id"] or not real_name or real_name in EXCLUDED_NAMES:
             continue
 
-        # 이미 근무한 시간(분)
         key = email.casefold()
-        actual_worktime = email_to_worktime[key]
-
-        # 휴가 (이미 사용, 오늘, 미래)
-        daily_vac_map = get_daily_vacation_map(year, month, events_by_email[key])
-        vac_info = get_monthly_vacation_breakdown(year, month, daily_vac_map)
-        used_vac = vac_info["used_days"]
-        today_vac = vac_info["today_days"]
-        future_vac = vac_info["future_days"]
-        all_vac_days = used_vac + today_vac + future_vac
-
-        # (월 요구시간) - (휴가×8h)
-        adjusted_required_time = max(
-            total_required_worktime - all_vac_days * REQUIRED_DAILY_MINUTES, 0
+        hours, leave, future = calculate_worktime(
+            today, business_days, email_to_worktime[key], events_by_email[key]
         )
-
-        # 남은 근무시간(분)
-        remaining_time = max(adjusted_required_time - actual_worktime, 0)
-
-        # partial 휴가 → 남은 영업일
-        leftover_business_days = 0.0
-        for d in range(today.day, last_day + 1):
-            dt = today.replace(day=d)
-            if dt.weekday() < 5 and dt.strftime("%Y-%m-%d") not in holidays:
-                leftover_business_days += 1.0 - daily_vac_map[d]
-
-        avg_required_hours = 0.0
-        if leftover_business_days > 0:
-            possible_minutes = leftover_business_days * REQUIRED_DAILY_MINUTES
-            avg_required_hours = (remaining_time / possible_minutes) * 8.0
-            if avg_required_hours < 0:
-                avg_required_hours = 0.0
-
-        # 오늘 휴가 표기
-        if today_vac == 0:
-            today_vac_str = ""
-        elif today_vac < 1:
-            today_vac_str = "반차"
-        else:
-            today_vac_str = "휴가"
-
-        # 예정 휴가
-        if future_vac == 0:
-            future_vac_str = ""
-        else:
-            future_vac_str = f"{future_vac:.1f} 일"
-
         table_data.append(
             [
                 real_name,
-                f"{avg_required_hours:.1f}h",  # "잔여" 열을 더 짧게 표기( 3.5h )
-                today_vac_str,
-                future_vac_str,
+                f"{hours:.1f}h",
+                "" if not leave else "반차" if leave < 1 else "휴가",
+                f"{future:.1f} 일" if future else "",
             ]
         )
 
@@ -165,7 +120,7 @@ def main():
     ascii_table = insert_horizontal_lines(basic_table)
 
     if table_data:
-        if args.dry_run:
+        if dry_run:
             print("=== DRY RUN MODE (short headers, row lines) ===")
             print(f"채널: {CHANNEL_ID}")
             print("결과:\n", ascii_table)
@@ -205,83 +160,45 @@ def insert_horizontal_lines(table_str: str) -> str:
     return "\n".join(new_lines)
 
 
-def get_monthly_vacation_breakdown(
-    year: int, month: int, daily_map: dict[int, float]
-) -> dict[str, float]:
-    """
-    이달의 휴가(연차·반차 등)
-    - used_days (이미 사용)
-    - today_days (오늘)
-    - future_days (앞으로)
-    """
-    today = datetime.now(KST).replace(hour=0, minute=0, second=0, microsecond=0)
-    used_days = 0.0
-    today_days = 0.0
-    future_days = 0.0
-
-    for d, frac in daily_map.items():
-        if frac <= 0:
+def calculate_worktime(
+    today: date, business_days: list[date], worked_minutes: int, events: list[dict]
+) -> tuple[float, float, float]:
+    leave: dict[date, float] = defaultdict(float)
+    for event in events:
+        if not event.get("wk_start_date") or not event.get("wk_end_date"):
             continue
-
-        dt = datetime(year, month, d, tzinfo=KST)
-        if dt < today:
-            used_days += frac
-        elif dt == today:
-            today_days += frac
-        else:
-            future_days += frac
-
-    return {
-        "used_days": used_days,
-        "today_days": today_days,
-        "future_days": future_days,
-    }
-
-
-def get_daily_vacation_map(
-    year: int, month: int, events: list[dict]
-) -> dict[int, float]:
-    """
-    일자별 휴가 fraction -> { 1: 0.5, 2:1.0, ...}
-    """
-    _, last_day = calendar.monthrange(year, month)
-    first_day_dt = datetime(year, month, 1)
-    last_day_dt = datetime(year, month, last_day)
-    day_to_vac = dict.fromkeys(range(1, last_day + 1), 0.0)
-
-    for ev in events:
-        s_str = ev.get("wk_start_date")
-        e_str = ev.get("wk_end_date")
-        counted = float(ev.get("wk_counted_days", 0.0))
-        if not s_str or not e_str:
+        start = date.fromisoformat(event["wk_start_date"])
+        end = date.fromisoformat(event["wk_end_date"])
+        weekdays = get_business_days_in_range(
+            start, end + timedelta(days=1), exclude_holidays=False
+        )
+        if not weekdays:
             continue
+        fraction = float(event.get("wk_counted_days", 0)) / len(weekdays)
+        for day in weekdays:
+            if (day.year, day.month) == (today.year, today.month):
+                leave[day] = min(leave[day] + fraction, 1.0)
 
-        s_dt = datetime.strptime(s_str, "%Y-%m-%d")
-        e_dt = datetime.strptime(e_str, "%Y-%m-%d")
-
-        if e_dt < first_day_dt or s_dt > last_day_dt:
+    used = future = 0.0
+    for day, value in sorted(leave.items()):
+        if value <= 0:
             continue
+        if day < today:
+            used += value
+        elif day > today:
+            future += value
 
-        # 평일(월~금)만 계산
-        weekday_count = 0
-        dt_cursor = s_dt
-        while dt_cursor <= e_dt:
-            if dt_cursor.weekday() < 5:
-                weekday_count += 1
-            dt_cursor += timedelta(days=1)
-
-        if weekday_count <= 0:
-            continue
-
-        per_day_fraction = counted / weekday_count
-        dt_cursor = s_dt
-        while dt_cursor <= e_dt:
-            if first_day_dt <= dt_cursor <= last_day_dt and dt_cursor.weekday() < 5:
-                d_day = dt_cursor.day
-                day_to_vac[d_day] = min(day_to_vac[d_day] + per_day_fraction, 1.0)
-            dt_cursor += timedelta(days=1)
-
-    return day_to_vac
+    current = max(leave[today], 0.0)
+    required = len(business_days) * REQUIRED_DAILY_MINUTES
+    vacation_minutes = (used + current + future) * REQUIRED_DAILY_MINUTES
+    required = max(required - vacation_minutes, 0)
+    remaining = max(required - worked_minutes, 0)
+    days_left = 0.0
+    for day in business_days:
+        if day >= today:
+            days_left += 1.0 - leave[day]
+    hours = remaining / (days_left * 60) if days_left else 0.0
+    return hours, current, future
 
 
 if __name__ == "__main__":
