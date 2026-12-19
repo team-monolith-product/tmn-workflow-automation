@@ -1,212 +1,140 @@
-"""
-휴가 계산 로직 테스트
-주말 포함 외근신청 시 평일만 계산되는지 검증
-"""
-
-from datetime import datetime
-from unittest.mock import Mock
+import json
+from datetime import date
+from unittest.mock import Mock, patch
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 import requests
+from slack_sdk import WebClient
 
-from api import wantedspace
-from scripts import notify_worktime_left as report
-from scripts.notify_worktime_left import (
-    get_daily_vacation_map,
-    get_monthly_vacation_breakdown,
-)
+from scripts.notify_worktime_left import calculate_worktime, notify_worktime_left
+from service.business_days import get_business_days_in_range
 
 
-def test_weekend_vacation_calculation():
-    """주말 포함 휴가 신청 시 평일만 계산되는지 테스트"""
-    # 2025년 1월 3일(금) ~ 6일(월) 2일 휴가 신청
-    mock_workevent = {
-        "results": [
-            {
-                "wk_start_date": "2025-01-03",  # 금요일
-                "wk_end_date": "2025-01-06",  # 월요일
-                "wk_counted_days": 2.0,  # 2일 휴가
-            }
-        ]
+def vacation(start, end, days, email=None):
+    return {
+        "wk_start_date": start,
+        "wk_end_date": end,
+        "wk_counted_days": days,
+        "email": email,
     }
 
-    # 1월 3일이 금요일인 2025년 1월 테스트
-    daily_map = get_daily_vacation_map(2025, 1, mock_workevent["results"])
-    result = get_monthly_vacation_breakdown(2025, 1, daily_map)
 
-    # 금요일 1일 + 월요일 1일 = 2일만 계산되어야 함
-    assert result["used_days"] == 2.0, "주말 포함 휴가에서 평일만 계산되어야 함"
+def test_remaining_hours_exclude_weekends_and_account_for_worked_minutes():
+    days = get_business_days_in_range(
+        date(2025, 1, 1), date(2025, 2, 1), exclude_holidays=False
+    )
+    events = [
+        vacation("2025-01-03", "2025-01-06", 1),
+        vacation("2025-01-04", "2025-01-05", 2),
+        vacation("2025-01-07", "2025-01-09", 3),
+    ]
+    hours, today, future = calculate_worktime(date(2025, 1, 6), days, 630, events)
 
-
-def test_daily_vacation_map_weekend():
-    """일별 휴가 맵에서 주말 제외 확인"""
-    mock_workevent = {
-        "results": [
-            {
-                "wk_start_date": "2025-01-03",  # 금요일
-                "wk_end_date": "2025-01-06",  # 월요일
-                "wk_counted_days": 2.0,
-            }
-        ]
-    }
-
-    daily_map = get_daily_vacation_map(2025, 1, mock_workevent["results"])
-
-    # 3일(금): 1.0, 4일(토): 0.0, 5일(일): 0.0, 6일(월): 1.0
-    assert daily_map[3] == 1.0, "금요일은 1일 휴가"
-    assert daily_map[4] == 0.0, "토요일은 휴가 없음"
-    assert daily_map[5] == 0.0, "일요일은 휴가 없음"
-    assert daily_map[6] == 1.0, "월요일은 1일 휴가"
+    assert hours == pytest.approx((19 * 8 - 10.5) / 16.5)
+    assert today == 0.5
+    assert future == 3
 
 
-def test_weekday_only_vacation():
-    """평일만 휴가 신청 시 정상 동작 확인"""
-    mock_workevent = {
-        "results": [
-            {
-                "wk_start_date": "2025-01-07",  # 화요일
-                "wk_end_date": "2025-01-09",  # 목요일
-                "wk_counted_days": 3.0,
-            }
-        ]
-    }
-
-    daily_map = get_daily_vacation_map(2025, 1, mock_workevent["results"])
-    result = get_monthly_vacation_breakdown(2025, 1, daily_map)
-    assert result["used_days"] == 3.0, "평일만 휴가 시 정상 계산"
+def test_cross_month_leave_is_prorated_before_capping_overlaps():
+    days = get_business_days_in_range(
+        date(2025, 2, 1), date(2025, 3, 1), exclude_holidays=False
+    )
+    events = [
+        vacation("2025-01-31", "2025-02-04", 1.5),
+        vacation("2025-02-03", "2025-02-03", 1),
+    ]
+    assert calculate_worktime(date(2025, 2, 3), days, 0, events) == (8, 1, 0.5)
 
 
-def test_partial_vacation_with_weekend():
-    """반차 포함 주말 휴가 테스트"""
-    mock_workevent = {
-        "results": [
-            {
-                "wk_start_date": "2025-01-03",  # 금요일
-                "wk_end_date": "2025-01-06",  # 월요일
-                "wk_counted_days": 1.0,  # 1일 휴가 (반차 2개)
-            }
-        ]
-    }
-
-    daily_map = get_daily_vacation_map(2025, 1, mock_workevent["results"])
-
-    # 1일 휴가를 2개 평일로 나누면 각각 0.5일
-    assert daily_map[3] == 0.5, "금요일 반차"
-    assert daily_map[4] == 0.0, "토요일 휴가 없음"
-    assert daily_map[5] == 0.0, "일요일 휴가 없음"
-    assert daily_map[6] == 0.5, "월요일 반차"
-
-
-def test_weekend_only_vacation():
-    """주말만 휴가 신청 시 (실제로는 발생하지 않지만 방어적 테스트)"""
-    mock_workevent = {
-        "results": [
-            {
-                "wk_start_date": "2025-01-04",  # 토요일
-                "wk_end_date": "2025-01-05",  # 일요일
-                "wk_counted_days": 2.0,
-            }
-        ]
-    }
-
-    daily_map = get_daily_vacation_map(2025, 1, mock_workevent["results"])
-    result = get_monthly_vacation_breakdown(2025, 1, daily_map)
-
-    # 평일이 없으므로 휴가 적용 안됨
-    assert result["used_days"] == 0.0, "주말만 신청 시 휴가 없음"
-    assert daily_map[4] == 0.0, "토요일 휴가 없음"
-    assert daily_map[5] == 0.0, "일요일 휴가 없음"
-
-
-def test_overlapping_leave_across_months():
-    workevent = {
-        "results": [
-            {
-                "wk_start_date": "2025-01-31",
-                "wk_end_date": "2025-02-04",
-                "wk_counted_days": 1.5,
-            },
-            {
-                "wk_start_date": "2025-02-03",
-                "wk_end_date": "2025-02-03",
-                "wk_counted_days": 1.0,
-            },
-        ]
-    }
-
-    daily_map = get_daily_vacation_map(2025, 2, workevent["results"])
-    monthly = get_monthly_vacation_breakdown(2025, 2, daily_map)
-
-    assert daily_map[3] == 1.0
-    assert daily_map[4] == 0.5
-    assert sum(monthly.values()) == 1.5
+def response(status=200, **body):
+    result = requests.Response()
+    result.status_code = status
+    result._content = json.dumps(body).encode()
+    return result
 
 
 @pytest.fixture
-def report_client(monkeypatch):
-    client = Mock()
+def slack():
+    client = Mock(spec_set=WebClient)
     client.users_list.return_value = [
         {
             "members": [
-                {"id": "U1", "real_name": "Ari", "profile": {"email": "a@test.com"}}
+                {"id": "A", "real_name": "Ari", "profile": {"email": "a@test.com"}}
             ]
         },
         {
             "members": [
-                {"id": "U2", "real_name": "Bo", "profile": {"email": "b@test.com"}},
-                {"id": "U3", "real_name": "Skip", "profile": None},
+                {"id": "B", "real_name": "Bo", "profile": {"email": "b@test.com"}},
+                {"id": "C", "real_name": "Skip", "profile": None},
             ]
         },
     ]
-    clock = Mock(wraps=datetime)
-    clock.now.return_value = datetime(2026, 12, 1, tzinfo=report.KST)
-    monkeypatch.setattr(report, "datetime", clock)
-    monkeypatch.setattr(report, "WebClient", lambda token: client)
-    monkeypatch.setattr(report, "get_public_holidays", lambda year, month: [])
-    monkeypatch.setattr("sys.argv", ["notify_worktime_left.py"])
     return client
 
 
-def test_report_batches_monthly_leave_by_email(report_client, monkeypatch):
-    event = {
-        "wk_start_date": "2026-12-01",
-        "wk_end_date": "2026-12-01",
-        "wk_counted_days": 1,
-    }
-    get_events = Mock(
-        return_value={
-            "results": [
-                {**event, "email": None},
-                {**event, "email": "b@test.com"},
-                {**event, "email": "A@test.com", "wk_counted_days": 0.5},
+def test_report_uses_all_pages_and_batches_leave_by_email(slack, monkeypatch):
+    monkeypatch.setenv("WANTEDSPACE_API_KEY", "original")
+    pages = [
+        response(response={"body": {"items": []}}),
+        response(
+            results=[{"email": "A@test.com", "wk_time": 240}],
+            count=2,
+            next="https://example.com/?page=2&key=other&date=other",
+        ),
+        response(results=[{"email": "b@test.com", "wk_time": 720}], count=2),
+        response(
+            results=[
+                vacation("2026-12-02", "2026-12-02", 1, "b@test.com"),
+                vacation("2026-12-02", "2026-12-02", 0.5, "A@test.com"),
             ]
-        }
-    )
-    monkeypatch.setattr(report, "get_workevent", get_events)
+        ),
+    ]
+    with patch("requests.Session.send", side_effect=pages) as send, patch("time.sleep"):
+        notify_worktime_left(slack, date(2026, 12, 2))
 
-    report.main()
-
-    get_events.assert_called_once_with(date="2026-12-01", type="month")
-    report_client.users_list.assert_called_once_with(limit=200)
-    report_client.users_info.assert_not_called()
-    text = report_client.chat_postMessage.call_args.kwargs["blocks"][0]["text"]["text"]
+    _, first, second, events = [
+        urlsplit(call.args[0].url) for call in send.call_args_list
+    ]
+    assert second.hostname == first.hostname == "api.wantedspace.ai"
+    assert second.path == first.path == "/tools/openapi/worktime/"
+    assert parse_qs(second.query) == {
+        "date": ["2026-12-01"],
+        "page": ["2"],
+        "key": ["original"],
+    }
+    assert events.path == "/tools/openapi/workevent/"
+    assert parse_qs(events.query) == {
+        "date": ["2026-12-01"],
+        "type": ["month"],
+        "key": ["original"],
+    }
+    slack.users_list.assert_called_once()
+    slack.users_info.assert_not_called()
+    slack.chat_postMessage.assert_called_once()
+    text = slack.chat_postMessage.call_args.kwargs["blocks"][0]["text"]["text"]
     assert [
         line.split()
         for line in text.splitlines()
         if line.startswith(("Ari", "Bo", "Skip"))
-    ] == [
-        ["Ari", "8.0h", "반차"],
-        ["Bo", "8.0h", "휴가"],
+    ] == [["Ari", "8.2h", "반차"], ["Bo", "7.8h", "휴가"]]
+
+
+@pytest.mark.parametrize(
+    ("last_page", "error"),
+    [
+        (response(503), requests.HTTPError),
+        (response(results=[], next="?page=2"), ValueError),
+        (response(results=[], count=1), ValueError),
+    ],
+)
+def test_incomplete_month_is_not_posted(slack, last_page, error):
+    pages = [
+        response(response={"body": {"items": []}}),
+        response(results=[], next="?page=2"),
+        last_page,
     ]
+    with patch("requests.Session.send", side_effect=pages), pytest.raises(error):
+        notify_worktime_left(slack, date(2026, 12, 1))
 
-
-def test_incomplete_month_is_not_posted(report_client, monkeypatch):
-    first = Mock(status_code=200)
-    first.json.return_value = {"results": [], "next": "?page=2"}
-    get = Mock(side_effect=[first, Mock(status_code=503)])
-    monkeypatch.setattr(wantedspace, "requests_get_with_retry", get)
-
-    with pytest.raises(requests.HTTPError, match="503"):
-        report.main()
-
-    report_client.chat_postMessage.assert_not_called()
+    slack.chat_postMessage.assert_not_called()
