@@ -13,9 +13,9 @@
 import asyncio
 from typing import Literal
 
+from langchain.agents import create_agent
 from langchain_core.tools import tool
 from langchain_openai import ChatOpenAI
-from langgraph.prebuilt import create_react_agent
 from pydantic import BaseModel, Field
 from slack_sdk.web.async_client import AsyncWebClient
 
@@ -145,10 +145,10 @@ async def extract_team_and_priority_from_report_text(
     text: str,
 ) -> tuple[Literal["ie", "fe", "be"], Literal["보통", "높음", "긴급"]]:
     """버그 신고 메시지 내용을 분석하여 관련 직군/우선순위 반환"""
-    agent = create_react_agent(
+    agent = create_agent(
         ChatOpenAI(model=DEFAULT_MODEL, output_version=RESPONSES_OUTPUT_VERSION),
         [query_knowledge],
-        prompt=EXTRACT_SYSTEM_PROMPT,
+        system_prompt=EXTRACT_SYSTEM_PROMPT,
         response_format=TeamAndPriority,
     )
     response = await agent.ainvoke(

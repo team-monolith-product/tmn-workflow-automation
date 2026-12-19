@@ -15,9 +15,10 @@ dependencies = [
     "google-auth",
     "gspread~=6.2",
     "httpx",
-    "langchain-community",
+    "langchain",
     "langchain-core",
     "langchain-openai",
+    "langchain-tavily",
     "langgraph",
     "lxml",
     "markdown",
@@ -43,7 +44,6 @@ dependencies = [
     "slack-sdk",
     "starlette",
     "tabulate[widechars]",
-    "tavily-python",
     "uvicorn[standard]",
 ]
 
@@ -64,6 +64,11 @@ target-version = []
 
 [tool.pytest]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+filterwarnings = [
+    "error::langchain_core._api.LangChainDeprecationWarning",
+    "error::langgraph.warnings.LangGraphDeprecationWarning",
+]
 markers = ["external"]
 
 [tool.ruff]

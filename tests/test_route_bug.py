@@ -5,13 +5,13 @@ import threading
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestServer
 
 from app import route_bug
 from app.route_bug import (
     KNOWLEDGE_ACTOR,
-    TeamAndPriority,
     extract_team_and_priority_from_report_text,
-    query_knowledge,
 )
 from service import bug_assignment, slack
 from service.bug_assignment import select_assignee_email, select_candidate_emails
@@ -31,54 +31,65 @@ CODLE_EMAILS = [
 ]
 
 
-class TestQueryKnowledge:
-    async def test_logs_queries_as_bot(self):
-        """봇이 부른 질의는 사람이 친 질의와 구분되게 기록한다"""
-        sql = "SELECT url FROM item WHERE lower(raw_text) LIKE '%배부순서%'"
+async def test_classify_after_knowledge_search(monkeypatch):
+    sql = "SELECT url FROM item WHERE lower(raw_text) LIKE '%배부순서%'"
+    queries = []
+    requests = []
 
-        with patch("app.route_bug.run_query", return_value="") as mock_run_query:
-            await query_knowledge.ainvoke({"sql": sql})
+    def query(statement, actor, source, limit):
+        queries.append((statement, actor, source))
+        return "server-result"
 
-        assert mock_run_query.call_args.args[:3] == (sql, KNOWLEDGE_ACTOR, "route_bug")
-
-
-class TestExtractTeamAndPriority:
-    async def test_returns_structured_response(self):
-        """에이전트의 구조화 출력을 직군/우선순위 튜플로 푼다"""
-        agent = MagicMock()
-        agent.ainvoke = _async_return(
-            {"structured_response": TeamAndPriority(team="be", priority="높음")}
+    async def respond(request):
+        body = await request.json()
+        requests.append(body)
+        if len(requests) == 1:
+            output = {
+                "type": "function_call",
+                "id": "fc_1",
+                "call_id": "call_1",
+                "name": "query_knowledge",
+                "arguments": json.dumps({"sql": sql}),
+            }
+        else:
+            output = {
+                "type": "message",
+                "id": "msg_1",
+                "role": "assistant",
+                "content": [
+                    {
+                        "type": "output_text",
+                        "annotations": [],
+                        "text": json.dumps({"team": "be", "priority": "높음"}),
+                    }
+                ],
+            }
+        return web.json_response(
+            {
+                "id": f"resp_{len(requests)}",
+                "object": "response",
+                "status": "completed",
+                "model": body["model"],
+                "created_at": 1,
+                "output": [output],
+            }
         )
 
-        with patch("app.route_bug.ChatOpenAI"), patch(
-            "app.route_bug.create_react_agent", return_value=agent
-        ):
-            team, priority = await extract_team_and_priority_from_report_text("신고")
+    app = web.Application()
+    app.router.add_post("/v1/responses", respond)
+    monkeypatch.setattr(route_bug, "run_query", query)
+    monkeypatch.setenv("OPENAI_API_KEY", "local-test")
+    async with TestServer(app) as server:
+        monkeypatch.setenv("OPENAI_BASE_URL", str(server.make_url("/v1")))
+        result = await extract_team_and_priority_from_report_text("배부순서 오류")
 
-        assert (team, priority) == ("be", "높음")
-
-    async def test_gives_the_agent_the_knowledge_tool(self):
-        """에이전트가 지식베이스 질의 도구를 들고 판단한다"""
-        agent = MagicMock()
-        agent.ainvoke = _async_return(
-            {"structured_response": TeamAndPriority(team="fe", priority="보통")}
-        )
-
-        with patch("app.route_bug.ChatOpenAI"), patch(
-            "app.route_bug.create_react_agent", return_value=agent
-        ) as mock_create_agent:
-            await extract_team_and_priority_from_report_text("신고")
-
-        assert mock_create_agent.call_args.args[1] == [query_knowledge]
-
-
-def _async_return(value):
-    """await 하면 주어진 값을 돌려주는 가짜 코루틴 함수"""
-
-    async def _call(*args, **kwargs):
-        return value
-
-    return _call
+    first, second = requests
+    assert "query_knowledge" in {tool["name"] for tool in first["tools"]}
+    assert first["input"][0]["content"] == route_bug.EXTRACT_SYSTEM_PROMPT
+    assert first["input"][-1]["content"] == "배부순서 오류"
+    assert queries == [(sql, KNOWLEDGE_ACTOR, "route_bug")]
+    assert second["input"][-1]["output"] == "server-result"
+    assert result == ("be", "높음")
 
 
 class TestSelectCandidateEmails:

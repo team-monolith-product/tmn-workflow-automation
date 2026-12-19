@@ -6,21 +6,16 @@ LangChain ReAct 에이전트를 사용하여 CloudWatch 로그와 ALB 로그를 
 OOM 원인에 대한 가설을 제시합니다.
 """
 
+import asyncio
 from datetime import datetime
 from pathlib import Path
 
-from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
-from langchain_openai import ChatOpenAI
-from langgraph.prebuilt import create_react_agent
-
-from app.common import KST
-from app.tool_status_handler import ToolStatusHandler
+from app.common import KST, run_slack_agent
 from app.tools.oom_tools import (
     find_incomplete_requests,
     list_log_streams,
     query_alb_access_logs,
 )
-from service.llm import DEFAULT_MODEL, RESPONSES_OUTPUT_VERSION, extract_text
 
 SKILL_DIR = Path(__file__).parent.parent / ".claude" / "skills" / "oom-analyzer"
 
@@ -88,94 +83,25 @@ async def analyze_oom_alert(slack_client, body, say):
         thread_ts=thread_ts,
     )
 
-    # LangChain 에이전트 설정
     today_str = datetime.now(tz=KST).strftime("%Y-%m-%d(%A)")
-
-    system_prompt = _load_system_prompt()
-    messages: list[BaseMessage] = [
-        SystemMessage(content=f"{system_prompt}\n\n오늘 날짜: {today_str}"),
-        HumanMessage(
-            content=(
-                f"다음 Grafana Container Restarts alert를 분석해주세요:\n\n"
-                f"```\n{alert_text}\n```\n\n"
-                f"사용자 요청: {user_text}"
-            )
-        ),
-    ]
-
-    chat_model = ChatOpenAI(
-        model=DEFAULT_MODEL,
-        temperature=0,
-        output_version=RESPONSES_OUTPUT_VERSION,
+    question = (
+        f"다음 Grafana Container Restarts alert를 분석해주세요:\n\n"
+        f"```\n{alert_text}\n```\n\n"
+        f"사용자 요청: {user_text}"
     )
-
-    # OOM 분석 전용 도구들
-    tools = [
-        list_log_streams,
-        find_incomplete_requests,
-        query_alb_access_logs,
-    ]
-
-    agent_executor = create_react_agent(chat_model, tools, debug=True)
-
-    # 도구 호출 상태를 슬랙에 표시하는 핸들러
-    tool_status_handler = ToolStatusHandler(
-        say=say, thread_ts=thread_ts, slack_client=slack_client, channel=channel
-    )
-
     try:
-        response = await agent_executor.ainvoke(
-            {"messages": messages},
-            {"callbacks": [tool_status_handler], "recursion_limit": 50},
+        system_prompt = await asyncio.to_thread(_load_system_prompt)
+        await run_slack_agent(
+            slack_client,
+            say,
+            channel,
+            thread_ts,
+            [list_log_streams, find_incomplete_requests, query_alb_access_logs],
+            f"{system_prompt}\n\n오늘 날짜: {today_str}",
+            question,
+            recursion_limit=50,
+            temperature=0,
         )
-
-        agent_answer = extract_text(response["messages"][-1].content)
-
-        # Slack 메시지 전송 (3000자 제한)
-        MAX_CHARS = 3000
-        if len(agent_answer) <= MAX_CHARS:
-            await say(
-                {
-                    "blocks": [
-                        {
-                            "type": "section",
-                            "text": {"type": "mrkdwn", "text": agent_answer},
-                        }
-                    ]
-                },
-                thread_ts=thread_ts,
-            )
-        else:
-            # 긴 메시지 분할
-            chunks = []
-            current_chunk = ""
-
-            for line in agent_answer.split("\n"):
-                if len(current_chunk) + len(line) + 1 > MAX_CHARS:
-                    if current_chunk:
-                        chunks.append(current_chunk)
-                    current_chunk = line
-                else:
-                    current_chunk = (
-                        current_chunk + "\n" + line if current_chunk else line
-                    )
-
-            if current_chunk:
-                chunks.append(current_chunk)
-
-            for chunk in chunks:
-                await say(
-                    {
-                        "blocks": [
-                            {
-                                "type": "section",
-                                "text": {"type": "mrkdwn", "text": chunk},
-                            }
-                        ]
-                    },
-                    thread_ts=thread_ts,
-                )
-
     except Exception as e:
         await say(
             f":x: OOM 분석 중 오류가 발생했습니다: {e!s}",
