@@ -9,6 +9,7 @@ from cachetools import TTLCache
 from slack_sdk.web.async_client import AsyncWebClient
 
 from service.config import Squad, load_config
+from service.slack import SlackThread, read_thread
 from service.slack_task_list import find_channel_task_list
 
 from . import analyze_oom, route_bug
@@ -100,8 +101,7 @@ async def _get_user_squad(client: AsyncWebClient, user_id: str | None) -> Squad 
 async def _build_tools(
     client: AsyncWebClient,
     user_id: str | None,
-    channel: str,
-    thread_ts: str,
+    thread: SlackThread,
     say,
 ) -> list:
     """질문자의 스쿼드에 맞춘 도구 목록을 만듭니다.
@@ -117,13 +117,12 @@ async def _build_tools(
     Args:
         client: 슬랙 클라이언트
         user_id: 질문자의 Slack 사용자 ID
-        channel: 채널 ID
-        thread_ts: 스레드 타임스탬프
         say: 메시지 전송 함수. Athena 결과 표를 스레드에 올릴 때 쓴다.
 
     Returns:
         list: 에이전트에 주입할 도구 목록
     """
+    channel, thread_ts = thread.channel, thread.thread_ts
     slack_workspace = "monolith-keb2010"
     slack_thread_url = (
         f"https://{slack_workspace}.slack.com"
@@ -196,7 +195,7 @@ async def _build_tools(
         + get_knowledge_channel_tools(client, channel)
         + get_knowledge_query_tools(client, user_id)
         + [draft_sms]
-        + get_ops_mail_tools(client, channel, thread_ts)
+        + get_ops_mail_tools(client, thread)
         + get_hackathon_tools(client, channel, thread_ts, user_id)
         # 수백 행짜리 집계는 표를 컨텍스트에 실어 눈으로 세면 틀린다. 코드로 센다.
         # 차트는 슬랙에 올라가므로 클라이언트와 채널을 함께 넘긴다.
@@ -217,6 +216,21 @@ async def _build_tools(
             ),
         ]
     )
+
+
+async def _answer_general(
+    thread_ts: str,
+    channel: str,
+    user: str | None,
+    text: str,
+    say,
+    client: AsyncWebClient,
+    *,
+    question_ts: str | None,
+) -> None:
+    thread = await read_thread(client, channel, thread_ts, question_ts)
+    tools = await _build_tools(client, user, thread, say)
+    await answer(thread, user, text, say, client, tools, ROBOT_INSTRUCTIONS)
 
 
 def revise_request(feedback: str, previous: str, verbatim: bool) -> str:
@@ -290,17 +304,14 @@ def get_draft_revise(app):
                 **{k: v for k, v in payload.items() if k != "text"},
             )
 
-        tools = await _build_tools(app.client, user, channel, thread_ts, say)
-        await answer(
+        await _answer_general(
             thread_ts,
             channel,
             user,
             revise_request(text, previous, verbatim),
             say,
             app.client,
-            tools,
-            ROBOT_INSTRUCTIONS,
-            asked_in_thread=False,
+            question_ts=None,
         )
 
     return revise
@@ -337,7 +348,7 @@ def register_general_handlers(app):
         if event.get("bot_id"):
             return
 
-        thread_ts = event.get("thread_ts") or body["event"]["ts"]
+        thread_ts = event.get("thread_ts") or event["ts"]
         channel = event["channel"]
         user = event.get("user")
         text = event["text"]
@@ -348,16 +359,8 @@ def register_general_handlers(app):
             await analyze_oom.analyze_oom_alert(app.client, body, say)
             return
 
-        tools = await _build_tools(app.client, user, channel, thread_ts, say)
-        await answer(
-            thread_ts,
-            channel,
-            user,
-            text,
-            say,
-            app.client,
-            tools,
-            ROBOT_INSTRUCTIONS,
+        await _answer_general(
+            thread_ts, channel, user, text, say, app.client, question_ts=event["ts"]
         )
 
     @app.event("message")
@@ -375,16 +378,14 @@ def register_general_handlers(app):
 
             thread_ts = event.get("thread_ts") or event["ts"]
             user = event.get("user")
-            tools = await _build_tools(app.client, user, channel, thread_ts, say)
-            await answer(
+            await _answer_general(
                 thread_ts,
                 channel,
                 user,
                 event["text"],
                 say,
                 app.client,
-                tools,
-                ROBOT_INSTRUCTIONS,
+                question_ts=event["ts"],
             )
         elif channel in BUG_REPORT_CHANNEL_TO_PRODUCT:
             if event.get("subtype") != "bot_message":

@@ -17,6 +17,7 @@ from slack_sdk.socket_mode.request import SocketModeRequest
 
 from app import background, event_dedup, general
 from app.socket_mode_handler import AsyncImmediateAckSocketModeHandler
+from service.slack import SlackThread
 
 
 async def authorize_stub(**kwargs):
@@ -80,10 +81,7 @@ def dm_event(**overrides):
 
 @pytest.fixture
 def mock_answer():
-    with patch("app.general.answer", new_callable=AsyncMock) as answer, patch(
-        "app.general._build_tools", new_callable=AsyncMock
-    ) as build_tools:
-        build_tools.return_value = []
+    with patch("app.general._answer_general") as answer:
         yield answer
 
 
@@ -200,11 +198,12 @@ async def test_retries_are_scoped_to_the_receiving_app(mock_answer):
         "U1",
         "이번 주 할 일 정리해줘",
     )
-    assert mock_answer.await_args.args[7] == general.ROBOT_INSTRUCTIONS
+    assert mock_answer.await_args.kwargs["question_ts"] == "1234567890.123456"
     await dispatch(app, dm_event(), app_id="A2")
     await dispatch(app, dm_event(thread_ts="99.9"), event_id="Ev2")
     assert mock_answer.await_count == 3
     assert mock_answer.await_args.args[0] == "99.9"
+    assert mock_answer.await_args.kwargs["question_ts"] == "1234567890.123456"
     await dispatch(app, dm_event(), event_id=None)
     await dispatch(app, dm_event(), event_id=None)
     assert mock_answer.await_count == 5
@@ -256,7 +255,10 @@ async def test_athena_tool_posts_result_to_thread():
         with patch.multiple(general, **notion_factories):
             with patch.object(general, "_get_user_squad", AsyncMock(return_value=None)):
                 tools = await general._build_tools(
-                    AsyncMock(), "U1", "C123", "1700000000.000100", say
+                    AsyncMock(),
+                    "U1",
+                    SlackThread("C123", "1700000000.000100", None, []),
+                    say,
                 )
     athena_tool = next(
         tool for tool in tools if getattr(tool, "name", "") == "execute_athena_query"
@@ -288,20 +290,17 @@ async def test_athena_tool_posts_result_to_thread():
     )
 
 
-async def test_수정_요청은_적은_문장을_그대로_쓰라는_안내와_함께_넘긴다():
+async def test_수정_요청은_적은_문장을_그대로_쓰라는_안내와_함께_넘긴다(mock_answer):
     """[수정] 창의 글만 넘기면 에이전트가 적어 준 문장까지 다시 다듬는다"""
     app = AsyncMock()
-    with patch.object(
-        general, "_build_tools", AsyncMock(return_value=[])
-    ), patch.object(general, "answer", AsyncMock()) as mock_answer:
-        await general.get_draft_revise(app)(
-            channel="C0CE8EQ3XK5",
-            thread_ts="1793857410.183719",
-            user="U1",
-            text="안녕하세요.\n\n회의는 언제 마쳐요?",
-            previous="본문:\n회의는 언제쯤 마치실 예정이신가요?",
-            verbatim=True,
-        )
+    await general.get_draft_revise(app)(
+        channel="C0CE8EQ3XK5",
+        thread_ts="1793857410.183719",
+        user="U1",
+        text="안녕하세요.\n\n회의는 언제 마쳐요?",
+        previous="본문:\n회의는 언제쯤 마치실 예정이신가요?",
+        verbatim=True,
+    )
 
     question = mock_answer.call_args.args[3]
     assert "[수정 창에 적은 글]\n안녕하세요.\n\n회의는 언제 마쳐요?\n" in question
@@ -309,7 +308,7 @@ async def test_수정_요청은_적은_문장을_그대로_쓰라는_안내와_�
     assert "보낼 문장을 적었다" in question
     assert "한 글자도 고치지" in question
     # 질문이 스레드 메시지가 아니라고 알려야 마지막 메시지를 질문으로 보고 자르지 않는다
-    assert mock_answer.call_args.kwargs["asked_in_thread"] is False
+    assert mock_answer.call_args.kwargs["question_ts"] is None
 
 
 def test_고칠_점을_골랐으면_적은_글을_본문에_옮기지_말라고_한다():

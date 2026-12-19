@@ -10,6 +10,7 @@ from app import ops_mail
 from ops_mail_fakes import CHANNEL, FakeSlack, fake_db
 from service.ops_mail import draft as drafts
 from service.ops_mail import mime, store
+from service.slack import SlackThread
 
 
 def _slack_file(name: str, size: int = 100) -> dict:
@@ -269,7 +270,9 @@ def test_많은_사람에게_보내다_멈추면_보내지_않은_사람_명단�
 def test_받는_사람이_많아도_카드는_한_장이고_전체_명단은_파일로_올린다(monkeypatch):
     fake_db(monkeypatch, ops_mail, thread=None)
     slack = FakeSlack()
-    draft_ops_mail = ops_mail.get_draft_ops_mail_tool(slack, CHANNEL, "ts-chat")
+    draft_ops_mail = ops_mail.get_draft_ops_mail_tool(
+        slack, SlackThread(CHANNEL, "ts-chat", None, [])
+    )
     recipients = [f"school{i}@abc.kr" for i in range(12)]
 
     # When : 받는 사람 12명으로 새 메일 초안을 만들면
@@ -289,7 +292,9 @@ def test_받는_사람이_많아도_카드는_한_장이고_전체_명단은_파
 def test_본문이_길면_카드에는_앞부분만_싣고_전체는_파일로_올린다(monkeypatch):
     fake_db(monkeypatch, ops_mail, thread=None)
     slack = FakeSlack()
-    draft_ops_mail = ops_mail.get_draft_ops_mail_tool(slack, CHANNEL, "ts-chat")
+    draft_ops_mail = ops_mail.get_draft_ops_mail_tool(
+        slack, SlackThread(CHANNEL, "ts-chat", None, [])
+    )
     body = "가" * 4000
 
     # When : 카드 한도(3000자)를 넘는 본문으로 초안을 만들면

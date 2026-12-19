@@ -4,6 +4,8 @@
 
 import asyncio
 
+from service.slack import read_thread
+
 from .common import (
     answer,
     get_create_notion_follow_up_task_tool,
@@ -46,16 +48,14 @@ def register_contents_handlers(app_contents):
         if event.get("bot_id"):
             return
 
-        thread_ts = event.get("thread_ts") or body["event"]["ts"]
+        thread_ts = event.get("thread_ts") or event["ts"]
         channel = event["channel"]
         user = event.get("user")
         text = event["text"]
 
         # Slack 스레드 링크 만들기
         slack_workspace = "monolith-keb2010"
-        thread_ts_for_link = (event.get("thread_ts") or body["event"]["ts"]).replace(
-            ".", ""
-        )
+        thread_ts_for_link = thread_ts.replace(".", "")
         slack_thread_url = (
             f"https://{slack_workspace}.slack.com"
             f"/archives/{channel}/p{thread_ts_for_link}"
@@ -80,4 +80,5 @@ def register_contents_handlers(app_contents):
             get_notion_page_tool(),
         ]
         tools = [search_tool, get_web_page_from_url] + notion_tools
-        await answer(thread_ts, channel, user, text, say, app_contents.client, tools)
+        thread = await read_thread(app_contents.client, channel, thread_ts, event["ts"])
+        await answer(thread, user, text, say, app_contents.client, tools)

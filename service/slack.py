@@ -4,6 +4,7 @@ Slack API를 활용하는 Service Layer입니다.
 
 import time
 from collections.abc import Iterable
+from dataclasses import dataclass
 from typing import Any
 
 from cachetools import TTLCache
@@ -33,6 +34,29 @@ def is_slack_hosted_file(file: dict) -> bool:
         and file.get("url_private_download")
         and not file.get("is_external")
     )
+
+
+@dataclass(frozen=True)
+class SlackThread:
+    channel: str
+    thread_ts: str
+    question_ts: str | None
+    messages: list[dict]
+
+
+async def read_thread(
+    client: AsyncWebClient, channel: str, thread_ts: str, question_ts: str | None
+) -> SlackThread:
+    pages = await client.conversations_replies(
+        channel=channel, ts=thread_ts, limit=200, latest=question_ts, inclusive=True
+    )
+    messages = []
+    async for page in pages:
+        for message in page["messages"]:
+            messages.append(message)
+            if message["ts"] == question_ts:
+                return SlackThread(channel, thread_ts, question_ts, messages)
+    return SlackThread(channel, thread_ts, question_ts, messages)
 
 
 def find_thread_ts_by_text(
