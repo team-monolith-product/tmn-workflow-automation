@@ -28,7 +28,7 @@ from service.knowledge.notion import fetch_user_emails
 from service.llm import DEFAULT_MODEL, RESPONSES_OUTPUT_VERSION, extract_text
 from service.notion_markdown import page_to_markdown
 from service.notion_transport import get_notion_client
-from service.slack import is_slack_hosted_file, slack_users_list
+from service.slack import SlackThread, is_slack_hosted_file, slack_users_list
 
 from .tool_status_handler import ToolStatusHandler
 
@@ -682,48 +682,18 @@ def _files_note(message: dict) -> str:
 
 
 async def answer(
-    thread_ts: str,
-    channel: str,
+    thread: SlackThread,
     user: str | None,
     text: str,
     say,
     client,
     tools: list,
     instructions: str = "",
-    asked_in_thread: bool = True,
 ):
-    """
-    슬랙에서 질문을 받아 답변을 생성하여 슬랙에 전송한다.
-
-    Args:
-        thread_ts: 스레드 타임스탬프
-        channel: 채널 ID
-        user: 사용자 ID. 워크플로우가 생성한 메세지면 None.
-        text: 질문 내용
-        say: 메시지 전송 함수
-        client: 슬랙 클라이언트
-        tools: 외부에서 주입할 도구들의 리스트.
-        instructions: 시스템 프롬프트 끝에 덧붙일 봇별 지침.
-        asked_in_thread: 질문이 스레드의 마지막 메시지면 True. [수정] 창처럼
-            스레드 밖에서 온 질문이면 False 로, 마지막 메시지도 대화 기록에 남깁니다.
-
-    Returns:
-        None
-    """
-    # 스레드의 모든 메시지를 가져옴
-    result = await client.conversations_replies(channel=channel, ts=thread_ts)
-
-    # 메시지에서 사용자 ID를 수집
-    user_ids = {message["user"] for message in result["messages"] if "user" in message}
-    if user:
-        user_ids.add(user)
-
-    # 사용자 정보 일괄 조회
-    user_info_list = await slack_users_list(client)
-    user_dict = {
-        user["id"]: user for user in user_info_list["members"] if user["id"] in user_ids
+    users = await slack_users_list(client)
+    names = {
+        member["id"]: member.get("real_name", "Unknown") for member in users["members"]
     }
-
     today_str = datetime.now(tz=KST).strftime("%Y-%m-%d(%A)")
 
     messages: list[BaseMessage] = [
@@ -747,31 +717,19 @@ async def answer(
         )
     ]
 
-    # 질문 메시지는 text 로 따로 받으므로 대화 기록에서 뺀다. [수정] 창처럼
-    # 질문이 스레드 밖에서 오면 마지막 메시지는 질문이 아니니 그대로 둔다.
-    history = result["messages"][:-1] if asked_in_thread else result["messages"]
-    threads = []
-    for message in history:
-        slack_user_id = message.get("user", None)
-        if slack_user_id:
-            user_profile = user_dict.get(slack_user_id, {})
-            user_real_name = user_profile.get("real_name", "Unknown")
-        else:
-            user_real_name = "Bot"
-        threads.append(f"{user_real_name}:\n{message['text']}{_files_note(message)}")
+    history = []
+    asked_files = ""
+    for message in thread.messages:
+        author = message.get("user")
+        if message["ts"] == thread.question_ts:
+            if author == user:
+                asked_files = _files_note(message)
+            break
+        name = names.get(author, "Unknown") if author else "Bot"
+        history.append(f"{name}:\n{message.get('text', '')}{_files_note(message)}")
 
-    # 최종 질의한 사용자 정보
-    slack_user_id = user
-    user_profile = user_dict.get(slack_user_id, {})
-    user_real_name = user_profile.get("real_name", "Unknown")
-
-    # 질문 메시지에 올린 파일("이 파일과 함께 보내")은 질문에 붙인다. 질문 뒤에
-    # 다른 사람이 먼저 글을 올렸으면 마지막 메시지가 질문이 아니므로 붙이지 않는다.
-    last = result["messages"][-1]
-    asked = asked_in_thread and last.get("user") == user
-    asked_files = _files_note(last) if asked else ""
-
-    threads_joined = "\n\n".join(threads)
+    threads_joined = "\n\n".join(history)
+    user_real_name = names.get(user, "Unknown")
     messages.append(
         HumanMessage(
             content=(
@@ -785,11 +743,11 @@ async def answer(
     chat_model = ChatOpenAI(
         model=DEFAULT_MODEL, output_version=RESPONSES_OUTPUT_VERSION
     )
-    agent_executor = create_react_agent(chat_model, tools, debug=True)
+    agent_executor = create_react_agent(chat_model, tools)
 
     # 툴 호출 상태를 슬랙에 표시하는 핸들러
     tool_status_handler = ToolStatusHandler(
-        say=say, thread_ts=thread_ts, slack_client=client, channel=channel
+        say=say, thread_ts=thread.thread_ts, slack_client=client, channel=thread.channel
     )
 
     response = await agent_executor.ainvoke(
@@ -810,5 +768,5 @@ async def answer(
                     {"type": "section", "text": {"type": "mrkdwn", "text": chunk}}
                 ]
             },
-            thread_ts=thread_ts,
+            thread_ts=thread.thread_ts,
         )

@@ -40,7 +40,7 @@ from service.ops_mail.draft import (
     megabytes,
     pick_files,
 )
-from service.slack import escape
+from service.slack import SlackThread, escape
 
 APPROVE = "ops_mail_approve"
 CANCEL = "ops_mail_cancel"
@@ -175,39 +175,18 @@ def _blocks(draft_id: str, draft: Draft) -> list[dict]:
 
 
 def get_ops_mail_tools(
-    client: AsyncWebClient, channel: str, thread_ts: str
+    client: AsyncWebClient, thread: SlackThread
 ) -> list[StructuredTool]:
-    """메일 채널이면 메일 초안 도구를 돌려줍니다. 다른 채널이면 빈 목록입니다.
-
-    회사 이름으로 나가는 메일이라 메일 채널에서만 줍니다. 모든 답변이 이 함수를
-    지나므로 환경 변수가 빠져도 터지지 않게 get 으로 읽습니다.
-
-    Args:
-        client: 슬랙 클라이언트
-        channel: 채널 ID
-        thread_ts: 스레드 타임스탬프
-
-    Returns:
-        list[StructuredTool]: [초안 도구] 또는 []
-    """
-    if channel != os.environ.get("OPS_MAIL_SLACK_CHANNEL_ID"):
+    if thread.channel != os.environ.get("OPS_MAIL_SLACK_CHANNEL_ID"):
         return []
-    return [get_draft_ops_mail_tool(client, channel, thread_ts)]
+    return [get_draft_ops_mail_tool(client, thread)]
 
 
 def get_draft_ops_mail_tool(
-    client: AsyncWebClient, channel: str, thread_ts: str
+    client: AsyncWebClient, thread: SlackThread
 ) -> StructuredTool:
-    """ops@ 메일 발송 초안 도구를 반환합니다. 메일 채널에서만 줍니다.
-
-    Args:
-        client: 슬랙 클라이언트
-        channel: 채널 ID
-        thread_ts: 스레드 타임스탬프
-
-    Returns:
-        StructuredTool: 초안 도구
-    """
+    channel = thread.channel
+    thread_ts = thread.thread_ts
 
     @tool
     async def draft_ops_mail(
@@ -251,11 +230,8 @@ def get_draft_ops_mail_tool(
                 subject=subject,
             )
             if attachments:
-                replies = await client.conversations_replies(
-                    channel=channel, ts=thread_ts
-                )
                 draft = dataclasses.replace(
-                    draft, attachments=pick_files(replies["messages"], attachments)
+                    draft, attachments=pick_files(thread.messages, attachments)
                 )
         except DraftProblem as problem:
             return str(problem)
