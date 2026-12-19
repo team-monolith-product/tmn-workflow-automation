@@ -10,40 +10,28 @@ Justin 프롬프트 MD 파일을 기반으로 피드백을 자동 생성합니�
 
 import asyncio
 import base64
-import os
 import re
 from datetime import datetime
+from functools import cache
 from pathlib import Path
 from typing import Literal
-from zoneinfo import ZoneInfo
 
-import aiohttp
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_openai import ChatOpenAI
-from openai import AsyncOpenAI
 
-from service.llm import DEFAULT_MODEL
+from api.slack import download_file
+from service.llm import DEFAULT_MODEL, RESPONSES_OUTPUT_VERSION
+from service.slack import slack_users_list
 
-from .common import notion_page_to_markdown, slack_users_list
+from .common import KST, notion_page_to_markdown, send_slack_answer
 from .event_dedup import is_duplicate_event
-
-KST = ZoneInfo("Asia/Seoul")
-
-# Justin 프롬프트 MD 파일 캐시
-_prompts_cache: dict[str, str] = {}
 
 PROMPTS_DIR = Path(__file__).resolve().parent.parent / "justin_prompts"
 
 
+@cache
 def _load_prompt_file(filename: str) -> str:
-    """MD 파일을 로드하고 캐싱합니다."""
-    if filename in _prompts_cache:
-        return _prompts_cache[filename]
-
-    filepath = PROMPTS_DIR / filename
-    content = filepath.read_text(encoding="utf-8")
-    _prompts_cache[filename] = content
-    return content
+    return (PROMPTS_DIR / filename).read_text(encoding="utf-8")
 
 
 def extract_notion_page_id(text: str) -> str | None:
@@ -134,25 +122,34 @@ def _build_system_prompt(doc_type: Literal["meeting", "proposal"]) -> str:
     )
 
 
-async def _download_slack_file(file_url: str, bot_token: str) -> bytes:
-    """Slack 파일을 다운로드합니다."""
-    async with aiohttp.ClientSession() as session:
-        async with session.get(
-            file_url, headers={"Authorization": f"Bearer {bot_token}"}
-        ) as resp:
-            resp.raise_for_status()
-            return await resp.read()
-
-
-def _extract_pdf_files(event: dict) -> list[dict]:
-    """Slack 이벤트에서 PDF 파일 정보를 추출합니다."""
-    files = event.get("files", [])
+def _pdf_content(
+    data: bytes, filename: str, user_real_name: str, text: str
+) -> list[dict]:
+    encoded = base64.standard_b64encode(data)
     return [
-        f
-        for f in files
-        if f.get("mimetype") == "application/pdf"
-        or (f.get("name", "").lower().endswith(".pdf"))
+        {
+            "type": "input_file",
+            "filename": filename,
+            "file_data": f"data:application/pdf;base64,{encoded.decode('ascii')}",
+        },
+        {
+            "type": "input_text",
+            "text": (
+                f"{user_real_name}님이 제출한 제안서 `{filename}`입니다.\n"
+                f"피드백 가이드에 따라 피드백을 작성해주세요.\n"
+                f"페이지별 리뷰 가이드가 있다면 해당 가이드도 참고하세요.\n\n"
+                f"## 요청자의 슬랙 멘션 메시지 원문\n\n{text}"
+            ),
+        },
     ]
+
+
+def _first_pdf(event: dict) -> dict | None:
+    for file in event.get("files", []):
+        name = file.get("name") or ""
+        if file.get("mimetype") == "application/pdf" or name.lower().endswith(".pdf"):
+            return file
+    return None
 
 
 def register_justin_handlers(app):
@@ -185,10 +182,10 @@ def register_justin_handlers(app):
         text = event["text"]
 
         # 입력 소스 판별: PDF 첨부 vs Notion 링크
-        pdf_files = _extract_pdf_files(event)
+        pdf = _first_pdf(event)
         page_id = extract_notion_page_id(text)
 
-        if not pdf_files and not page_id:
+        if not pdf and not page_id:
             await say(
                 "피드백할 문서를 함께 보내주세요.\n"
                 "• 미팅 보고서: `@Justin <Notion 페이지 링크>`\n"
@@ -201,188 +198,75 @@ def register_justin_handlers(app):
         user_real_name = "Unknown"
         if user:
             user_info_list = await slack_users_list(app.client)
-            user_dict = {
-                u["id"]: u for u in user_info_list["members"] if u["id"] == user
-            }
-            user_profile = user_dict.get(user, {})
-            user_real_name = user_profile.get("real_name", "Unknown")
-
-        # --- PDF 제안서 피드백 ---
-        if pdf_files:
-            await _handle_pdf_feedback(
-                app, say, pdf_files, user_real_name, text, thread_ts, channel
+            user_real_name = next(
+                (
+                    u.get("real_name", "Unknown")
+                    for u in user_info_list["members"]
+                    if u["id"] == user
+                ),
+                "Unknown",
             )
-            return
 
-        # --- Notion 미팅 보고서 피드백 ---
-        await _handle_notion_feedback(
-            app, say, page_id, user_real_name, text, thread_ts, channel
-        )
-
-
-async def _handle_notion_feedback(
-    app, say, page_id, user_real_name, text, thread_ts, channel
-):
-    """Notion 페이지 기반 피드백을 처리합니다."""
-    status_msg = await say(
-        ":hourglass_flowing_sand: Notion 페이지를 읽고 있습니다...",
-        thread_ts=thread_ts,
-    )
-
-    try:
-        page_content = await asyncio.to_thread(notion_page_to_markdown, page_id)
-    except Exception as e:
-        await say(
-            f"Notion 페이지를 읽는 데 실패했습니다. 페이지 ID를 확인해주세요.\n"
-            f"오류: `{e}`",
+        filename = (pdf.get("name") or "제안서.pdf") if pdf else None
+        status = await say(
+            (
+                f":hourglass_flowing_sand: `{filename}` PDF를 분석 중입니다..."
+                if pdf
+                else ":hourglass_flowing_sand: Notion 페이지를 읽고 있습니다..."
+            ),
             thread_ts=thread_ts,
         )
-        return
 
-    if not page_content or not page_content.strip():
-        await say(
-            "Notion 페이지의 내용이 비어 있습니다. 페이지를 확인해주세요.",
-            thread_ts=thread_ts,
-        )
-        return
+        async def update(message: str):
+            await app.client.chat_update(channel=channel, ts=status["ts"], text=message)
 
-    doc_type = detect_document_type(page_content)
-    doc_type_label = "미팅 보고서" if doc_type == "meeting" else "제안서"
-
-    await app.client.chat_update(
-        channel=channel,
-        ts=status_msg["ts"],
-        text=f":hourglass_flowing_sand: {doc_type_label} 피드백을 작성 중입니다...",
-    )
-
-    system_prompt = _build_system_prompt(doc_type)
-
-    human_message = (
-        f"아래는 {user_real_name}님이 제출한 {doc_type_label}입니다.\n"
-        f"피드백 가이드에 따라 피드백을 작성해주세요.\n\n"
-        f"---\n\n"
-        f"## 요청자의 슬랙 멘션 메시지 원문\n\n{text}\n\n"
-        f"---\n\n"
-        f"{page_content}"
-    )
-
-    messages = [
-        SystemMessage(content=system_prompt),
-        HumanMessage(content=human_message),
-    ]
-
-    chat_model = ChatOpenAI(model=DEFAULT_MODEL)
-    response = await chat_model.ainvoke(messages)
-    feedback = response.content
-
-    await app.client.chat_delete(channel=channel, ts=status_msg["ts"])
-
-    await say(
-        {
-            "blocks": [
-                {
-                    "type": "section",
-                    "text": {"type": "mrkdwn", "text": feedback},
-                }
-            ]
-        },
-        thread_ts=thread_ts,
-    )
-
-
-async def _handle_pdf_feedback(
-    app, say, pdf_files, user_real_name, text, thread_ts, channel
-):
-    """PDF 첨부파일 기반 제안서 피드백을 처리합니다."""
-    pdf_file = pdf_files[0]  # 첫 번째 PDF만 처리
-    file_name = pdf_file.get("name", "제안서.pdf")
-
-    status_msg = await say(
-        f":hourglass_flowing_sand: `{file_name}` PDF를 분석 중입니다...",
-        thread_ts=thread_ts,
-    )
-
-    # Slack에서 PDF 다운로드
-    file_url = pdf_file.get("url_private_download") or pdf_file.get("url_private")
-    bot_token = os.environ["SLACK_BOT_TOKEN_JUSTIN"]
-
-    try:
-        pdf_bytes = await _download_slack_file(file_url, bot_token)
-    except Exception as e:
-        await say(
-            f"PDF 파일을 다운로드하는 데 실패했습니다.\n오류: `{e}`",
-            thread_ts=thread_ts,
-        )
-        return
-
-    pdf_base64 = base64.standard_b64encode(pdf_bytes).decode("utf-8")
-
-    await app.client.chat_update(
-        channel=channel,
-        ts=status_msg["ts"],
-        text=f":hourglass_flowing_sand: `{file_name}` 제안서 피드백을 작성 중입니다...",
-    )
-
-    # PDF를 파일로 올리지 않고 요청 본문에 실어 보낸다. 한 번 보고 버리는 문서라
-    # Files API에 남기면 지우는 일이 따라붙는다.
-    system_prompt = _build_system_prompt("proposal")
-
-    client = AsyncOpenAI()
-    response = await client.responses.create(
-        model=DEFAULT_MODEL,
-        max_output_tokens=16384,
-        instructions=system_prompt,
-        input=[
-            {
-                "role": "user",
-                "content": [
-                    {
-                        "type": "input_file",
-                        "filename": file_name,
-                        "file_data": f"data:application/pdf;base64,{pdf_base64}",
-                    },
-                    {
-                        "type": "input_text",
-                        "text": (
-                            f"{user_real_name}님이 제출한 제안서 `{file_name}`입니다.\n"
-                            f"피드백 가이드에 따라 피드백을 작성해주세요.\n"
-                            f"페이지별 리뷰 가이드가 있다면 해당 가이드도 참고하세요.\n\n"
-                            f"## 요청자의 슬랙 멘션 메시지 원문\n\n{text}"
-                        ),
-                    },
-                ],
-            }
-        ],
-    )
-
-    feedback = response.output_text
-
-    await app.client.chat_delete(channel=channel, ts=status_msg["ts"])
-
-    # Slack 메시지 길이 제한(3000자) 대응: 길면 여러 블록으로 분할
-    if len(feedback) <= 3000:
-        await say(
-            {
-                "blocks": [
-                    {
-                        "type": "section",
-                        "text": {"type": "mrkdwn", "text": feedback},
-                    }
-                ]
-            },
-            thread_ts=thread_ts,
-        )
-    else:
-        chunks = [feedback[i : i + 3000] for i in range(0, len(feedback), 3000)]
-        for chunk in chunks:
-            await say(
-                {
-                    "blocks": [
-                        {
-                            "type": "section",
-                            "text": {"type": "mrkdwn", "text": chunk},
-                        }
-                    ]
-                },
-                thread_ts=thread_ts,
+        if pdf:
+            url = pdf.get("url_private_download") or pdf.get("url_private")
+            try:
+                data = await download_file(url, app.client.token)
+            except Exception:
+                await update("PDF 파일을 다운로드하는 데 실패했습니다.")
+                raise
+            doc_type = "proposal"
+            label = f"`{filename}` 제안서"
+            content = await asyncio.to_thread(
+                _pdf_content, data, filename, user_real_name, text
             )
+        else:
+            try:
+                page = await asyncio.to_thread(notion_page_to_markdown, page_id)
+            except Exception:
+                await update(
+                    "Notion 페이지를 읽는 데 실패했습니다. 페이지 ID를 확인해주세요."
+                )
+                raise
+            if not page:
+                await update(
+                    "Notion 페이지의 내용이 비어 있습니다. 페이지를 확인해주세요."
+                )
+                return
+            doc_type = detect_document_type(page)
+            label = "미팅 보고서" if doc_type == "meeting" else "제안서"
+            content = (
+                f"아래는 {user_real_name}님이 제출한 {label}입니다.\n"
+                f"피드백 가이드에 따라 피드백을 작성해주세요.\n\n"
+                f"---\n\n## 요청자의 슬랙 멘션 메시지 원문\n\n{text}\n\n"
+                f"---\n\n{page}"
+            )
+
+        await update(f":hourglass_flowing_sand: {label} 피드백을 작성 중입니다...")
+        try:
+            prompt = await asyncio.to_thread(_build_system_prompt, doc_type)
+            model = ChatOpenAI(
+                model=DEFAULT_MODEL,
+                output_version=RESPONSES_OUTPUT_VERSION,
+                max_tokens=16384 if pdf else None,
+            )
+            feedback = await model.ainvoke(
+                [SystemMessage(content=prompt), HumanMessage(content=content)]
+            )
+            await send_slack_answer(say, thread_ts, feedback.text)
+        except Exception:
+            await update("피드백 작성 또는 전송 중 오류가 발생했습니다.")
+            raise
+        await app.client.chat_delete(channel=channel, ts=status["ts"])
