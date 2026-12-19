@@ -3,12 +3,9 @@
 """
 
 import asyncio
-import importlib
-import traceback
 
 import psycopg
 from cachetools import TTLCache
-from slack_bolt.context.respond.async_respond import AsyncRespond
 from slack_sdk.web.async_client import AsyncWebClient
 
 from service.config import Squad, load_config
@@ -39,6 +36,7 @@ from .tools.redash_tools import (
     read_redash_dashboard,
     read_redash_query,
 )
+from .wa import handle_wa
 
 # 상수들
 # Notion API 2025-09-03 버전부터 data_source_id를 직접 사용
@@ -64,9 +62,6 @@ ROBOT_INSTRUCTIONS: str = DATA_GUIDE + (
 
 # 유저그룹 멤버 캐시 (1시간 TTL)
 _cache_usergroup_members: TTLCache = TTLCache(maxsize=20, ttl=3600)
-
-# create_task 참조를 유지하여 GC 방지
-_background_jobs: set[asyncio.Task] = set()
 
 
 async def _get_user_squad(client: AsyncWebClient, user_id: str | None) -> Squad | None:
@@ -311,8 +306,6 @@ def get_draft_revise(app):
     return revise
 
 
-SLACK_DAILY_SCRUM_CHANNEL_ID = "C02JX95U7AP"
-SLACK_DAILY_SCRUM_CANVAS_ID = "F05S8Q78CGZ"
 SLACK_BUG_REPORT_CHANNEL_ID = "C07A5HVG6UR"
 SLACK_DEV_ENV_INFRA_BUG_CHANNEL_ID = "C096HGFDFM1"
 
@@ -320,38 +313,6 @@ BUG_REPORT_CHANNEL_TO_PRODUCT = {
     SLACK_BUG_REPORT_CHANNEL_ID: "코들",
     SLACK_DEV_ENV_INFRA_BUG_CHANNEL_ID: None,
 }
-
-USER_ID_TO_LAST_HUDDLE_JOINED_AT = {}
-
-
-async def _run_wa_job(
-    func,
-    args: list[str],
-    kwargs: dict,
-    description: str,
-    respond: AsyncRespond,
-) -> None:
-    """
-    `/wa` 작업을 스레드에서 실행하고 결과를 실행한 사람에게만 보여줍니다.
-
-    ack 이후에는 응답 경로가 response_url 뿐이라, 예외를 여기서 잡지 않으면 실패가 파드
-    로그에만 남고 사용자에게는 "진행 중" 에서 멈춘 것처럼 보인다.
-
-    Args:
-        func: 작업 함수
-        args: 작업 함수의 위치 인자
-        kwargs: 작업 함수의 키워드 인자
-        description: 작업 표의 설명. 실패 안내에 쓴다
-        respond: 슬래시 커맨드의 response_url 응답 함수
-    """
-    try:
-        result = await asyncio.to_thread(func, *args, **kwargs)
-    except Exception as error:
-        traceback.print_exc()
-        await respond(f":x: {description} 에 실패했습니다.\n```{error}```")
-        return
-    if isinstance(result, str):
-        await respond(result)
 
 
 def register_general_handlers(app):
@@ -433,100 +394,4 @@ def register_general_handlers(app):
                     app.client, body, BUG_REPORT_CHANNEL_TO_PRODUCT[channel]
                 )
 
-    # 자동화 작업 표 — 단일 진입 커맨드 `/wa <작업>` 로 라우팅한다.
-    # 슬랙 앱 UI 에는 `/wa` 하나만 등록하면 되고, 새 작업은 이 표에 한 줄만 추가한다.
-    # 작업명 뒤에 남은 토큰은 함수의 위치 인자로 전달한다.
-    # 예: `/wa reset-develop jce-class-rails` → func("jce-class-rails")
-    # body_kwargs 는 선택사항으로, body 에서 값을 꺼내 함수 키워드 인자로 전달할 매핑이다.
-    # 예: {"caller_slack_user_id": "user_id"} → func(caller_slack_user_id=body.get("user_id"))
-    # 함수가 문자열을 반환하면 실행한 사람에게만 보이는 응답으로 되돌려준다.
-    _JOBS = [
-        (
-            ("validate-customer-reports", "vcr"),
-            "scripts.validate_customer_reports",
-            "main",
-            "고객 보고서 검증",
-        ),
-        (
-            ("manage-tasks-daily", "mtd"),
-            "scripts.manage_tasks_daily",
-            "main",
-            "일일 작업 알림 처리",
-        ),
-        (
-            ("notify-upcoming-workevent", "nuw"),
-            "scripts.notify_upcoming_workevent",
-            "main",
-            "근태 예정 알림 생성",
-        ),
-        (
-            ("notify-worktime-left", "nwl"),
-            "scripts.notify_worktime_left",
-            "main",
-            "잔여 근무시간 계산",
-        ),
-        (
-            ("post-scrum-message", "psm"),
-            "scripts.post_scrum_message",
-            "main",
-            "스크럼 메시지 발송",
-        ),
-        (
-            ("schedule-scrum-mention", "ssm"),
-            "scripts.schedule_scrum_mention",
-            "main",
-            "스크럼 멘션 발송",
-        ),
-        (
-            ("crawl-education-bids", "ceb"),
-            "scripts.crawl_education_bids",
-            "main",
-            "교육 외주 입찰공고 수집·평가",
-        ),
-        (
-            ("reset-develop", "rd"),
-            "scripts.reset_develop",
-            "main",
-            "develop 을 main 으로 초기화",
-            {"caller_slack_user_id": "user_id"},
-        ),
-    ]
-
-    _JOB_BY_SUB = {
-        sub: (mod, fn, desc, rest[0] if rest else None)
-        for names, mod, fn, desc, *rest in _JOBS
-        for sub in names
-    }
-
-    def _wa_usage():
-        lines = ["사용법: `/wa <작업> [인자]`", "", "작업 목록:"]
-        lines += [
-            f"• {', '.join(f'`{name}`' for name in names)} — {desc}"
-            for names, _, _, desc, *_ in _JOBS
-        ]
-        return "\n".join(lines)
-
-    @app.command("/wa")
-    async def handle_wa(ack, body, respond):
-        text = (body.get("text") or "").strip()
-        sub = text.split()[0] if text else ""
-        if sub in ("", "help", "list"):
-            await ack(text=_wa_usage())
-            return
-        meta = _JOB_BY_SUB.get(sub)
-        if not meta:
-            await ack(text=f"알 수 없는 작업: `{sub}`\n\n{_wa_usage()}")
-            return
-        module_path, func_name, description, body_kwargs = meta
-        await ack(text=f"⏳ {description} 중입니다…")
-        module = importlib.import_module(module_path)
-        func = getattr(module, func_name)
-        args = text.split()[1:]
-        kwargs = {kw: body.get(bk) for kw, bk in (body_kwargs or {}).items()}
-        # 슬래시 커맨드 응답은 리스너가 끝나야 나가므로, 작업을 기다리면 3초 제한에 걸려
-        # ack 대신 타임아웃이 뜬다. 작업 결과와 실패는 _run_wa_job 이 response_url 로 보낸다.
-        task = asyncio.create_task(
-            _run_wa_job(func, args, kwargs, description, respond)
-        )
-        _background_jobs.add(task)
-        task.add_done_callback(_background_jobs.discard)
+    app.command("/wa")(handle_wa)
