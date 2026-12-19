@@ -2,8 +2,6 @@
 OOM Alert 분석 핸들러
 
 Slack 스레드에서 봇 멘션 시 Grafana Container Restarts alert를 분석합니다.
-LangChain ReAct 에이전트를 사용하여 CloudWatch 로그와 ALB 로그를 분석하고
-OOM 원인에 대한 가설을 제시합니다.
 """
 
 import asyncio
@@ -14,7 +12,6 @@ from app.common import KST, run_slack_agent
 from app.tools.oom_tools import (
     find_incomplete_requests,
     list_log_streams,
-    query_alb_access_logs,
 )
 
 SKILL_DIR = Path(__file__).parent.parent / ".claude" / "skills" / "oom-analyzer"
@@ -96,7 +93,7 @@ async def analyze_oom_alert(slack_client, body, say):
             say,
             channel,
             thread_ts,
-            [list_log_streams, find_incomplete_requests, query_alb_access_logs],
+            [list_log_streams, find_incomplete_requests],
             f"{system_prompt}\n\n오늘 날짜: {today_str}",
             question,
             recursion_limit=50,

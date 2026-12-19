@@ -463,8 +463,6 @@ async def test_disable_returns_list_url_and_leaves_slack_alone():
 
 NOTION_FACTORIES = (
     "get_create_notion_task_tool",
-    "get_create_notion_follow_up_task_tool",
-    "get_update_notion_task_deadline_tool",
     "get_update_notion_task_status_tool",
     "get_notion_page_tool",
 )
@@ -509,7 +507,6 @@ async def test_registered_channel_swaps_notion_task_tools_for_list_tools():
         "disable_channel_task_list",
     } <= names
     assert "get_create_notion_task_tool" not in names
-    assert "get_create_notion_follow_up_task_tool" not in names
     assert "get_notion_page_tool" in names
     assert "get_update_notion_task_status_tool" in names
     assert "enable_channel_task_list" not in names
@@ -520,7 +517,6 @@ async def test_unregistered_channel_keeps_notion_and_offers_enable():
     names = await build_tools_with(CHANNEL, return_value=None)
 
     assert "get_create_notion_task_tool" in names
-    assert "get_create_notion_follow_up_task_tool" in names
     assert "enable_channel_task_list" in names
     assert "add_channel_tasks" not in names
 

@@ -37,20 +37,9 @@ python scripts/find_incomplete_requests.py \
 
 This script fetches logs from CloudWatch and shows which API endpoints had incomplete requests.
 
-### Step 4: Analyze Payload Sizes
+### Step 4: Summarize Abnormal Findings
 
-Use `query_alb_access_logs.py` to check request and response sizes via Athena for suspicious paths found in Step 3.
-
-```bash
-python scripts/query_alb_access_logs.py \
-  --path '<suspicious-path>' \
-  --oom-time 'YYYY-MM-DDTHH:MM:SS' \
-  --minutes-before 10
-```
-
-### Step 5: Summarize Abnormal Findings
-
-Summarize the abnormal characteristics (Timing, Payloads, Duration, Concurrency) to assist the developer.
+Summarize the abnormal characteristics (Timing, Duration, Concurrency) to assist the developer.
 
 ## Output Format
 
@@ -61,8 +50,6 @@ Summarize the abnormal characteristics (Timing, Payloads, Duration, Concurrency)
 ### Suspicious Requests
 - **Endpoint**: [path]
 - **Incomplete request count**: [number]
-- **Request payload**: [min-max bytes]
-- **Response payload**: [min-max bytes]
 
 ### Abnormality Description
 - Describe specifically what was abnormal about these requests.

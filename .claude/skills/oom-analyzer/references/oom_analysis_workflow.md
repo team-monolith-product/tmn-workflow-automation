@@ -7,8 +7,7 @@ Complete workflow for analyzing OOM (Out of Memory) incidents in Kubernetes-base
 This workflow helps identify the root cause of container restarts by:
 1. Confirming the restart was actually OOM-related
 2. Identifying suspicious requests before the restart
-3. Analyzing request payload sizes
-4. Generating hypotheses about the root cause
+3. Generating hypotheses about the root cause
 
 ## Step-by-Step Workflow
 
@@ -87,68 +86,19 @@ This script:
 - Multiple incomplete requests from same IPs → potential attack or bug
 - Timing pattern (e.g., every 15 seconds) → automated process
 
-### 5. Query ALB Access Logs
-
-**Goal**: Determine actual payload sizes for suspicious requests.
-
-Use `query_alb_access_logs.py`:
-```bash
-python scripts/query_alb_access_logs.py \
-  --incomplete-requests incomplete.json \
-  --database default \
-  --table <alb-logs-table> \
-  --output-location s3://<bucket>/athena-results/ \
-  --output alb_analysis.json
-```
-
-Or manually query Athena:
-```sql
-SELECT
-    time,
-    request_url,
-    received_bytes,
-    sent_bytes,
-    target_processing_time,
-    client_ip
-FROM <table>
-WHERE day = 'YYYY/MM/DD'
-    AND time >= 'YYYY-MM-DDTHH:MM:SS'
-    AND time <= 'YYYY-MM-DDTHH:MM:SS'
-    AND request_url LIKE '%<path>%'
-ORDER BY CAST(received_bytes AS INTEGER) DESC
-LIMIT 50
-```
-
-**Key metrics**:
-- `received_bytes`: Request payload size
-- `sent_bytes`: Response payload size
-- Large responses (>10KB) can accumulate memory
-- Many concurrent large requests → OOM
-
-### 6. Generate Root Cause Hypotheses
+### 5. Generate Root Cause Hypotheses
 
 Based on the collected evidence, formulate hypotheses:
 
 **Common OOM patterns**:
 
-1. **Large Response Accumulation**
-   - Evidence: Many requests with large `sent_bytes` (10-20KB+)
-   - Response size >> request size (5-10x)
-   - Multiple concurrent requests
-   - Hypothesis: Application generates large responses that accumulate in memory
-
-2. **Memory Leak in Request Handler**
+1. **Memory Leak in Request Handler**
    - Evidence: Incomplete requests for specific endpoint
    - Requests never complete (no "Completed" log)
    - Memory not released after request
    - Hypothesis: Request handler has memory leak
 
-3. **Payload Too Large**
-   - Evidence: Requests with `received_bytes` > 1MB
-   - Few requests but very large
-   - Hypothesis: Large input payloads overwhelming memory
-
-4. **Concurrent Request Spike**
+2. **Concurrent Request Spike**
    - Evidence: Sudden spike in request count
    - Many simultaneous incomplete requests
    - Hypothesis: Traffic spike exceeding memory limits
@@ -166,8 +116,6 @@ Present findings as:
 - Endpoint: [path]
 - Count: [number]
 - Time range: [start - end]
-- Request payload: [size range]
-- Response payload: [size range]
 
 ### Root Cause Hypotheses
 1. [Hypothesis with supporting evidence]

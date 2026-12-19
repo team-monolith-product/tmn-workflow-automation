@@ -15,16 +15,13 @@ from service.slack_task_list import find_channel_task_list
 from . import analyze_oom, route_bug
 from .common import (
     answer,
-    get_create_notion_follow_up_task_tool,
     get_create_notion_task_tool,
     get_notion_page_tool,
-    get_update_notion_task_deadline_tool,
     get_update_notion_task_status_tool,
     get_web_page_from_url,
     search_tool,
 )
 from .event_dedup import is_duplicate_event
-from .hackathon_inquiry import get_hackathon_tools
 from .knowledge import get_knowledge_channel_tools, get_knowledge_query_tools
 from .ops_mail import get_ops_mail_tools
 from .sms import get_draft_sms_tool
@@ -106,14 +103,6 @@ async def _build_tools(
 ) -> list:
     """질문자의 스쿼드에 맞춘 도구 목록을 만듭니다.
 
-    작업 생성 도구는 스쿼드별 Notion DB를 대상으로 하며,
-    후속 작업 도구는 프로젝트/구성요소 속성이 있는 메인 DB에서만 사용합니다.
-
-    작업 리스트로 등록된 채널은 예외입니다. 작업이 노션이 아니라 그 채널의
-    슬랙 리스트로 가므로 노션 작업 생성 도구와 후속 작업 도구가 리스트 도구로
-    바뀝니다. 후속 작업은 노션 작업에 딸리는 개념이라 함께 빠집니다.
-    노션 작업을 조회하고 고치는 도구는 그대로 둡니다.
-
     Args:
         client: 슬랙 클라이언트
         user_id: 질문자의 Slack 사용자 ID
@@ -169,19 +158,12 @@ async def _build_tools(
                 title_prop,
             )
         ]
-        if project_ds_id:
-            create_tools.append(
-                await asyncio.to_thread(
-                    get_create_notion_follow_up_task_tool, task_ds_id
-                )
-            )
         # 조회가 실패한 동안에는 등록 도구를 주지 않는다. 이미 등록된 채널을
         # 미등록으로 보고 켜면 아무도 안 읽는 리스트가 하나 더 만들어진다.
         if task_list_available:
             create_tools += get_enable_task_list_tools(client, channel)
 
     notion_tools = [
-        get_update_notion_task_deadline_tool(),
         await asyncio.to_thread(get_update_notion_task_status_tool, task_ds_id),
         get_notion_page_tool(),
     ]
@@ -196,7 +178,6 @@ async def _build_tools(
         + get_knowledge_query_tools(client, user_id)
         + [draft_sms]
         + get_ops_mail_tools(client, thread)
-        + get_hackathon_tools(client, channel, thread_ts, user_id)
         # 수백 행짜리 집계는 표를 컨텍스트에 실어 눈으로 세면 틀린다. 코드로 센다.
         # 차트는 슬랙에 올라가므로 클라이언트와 채널을 함께 넘긴다.
         + [

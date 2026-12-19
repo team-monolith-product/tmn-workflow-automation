@@ -22,7 +22,6 @@ import time
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 
-from langchain_core.tools import StructuredTool, tool
 from langchain_openai import ChatOpenAI
 from notion_client.errors import HTTPResponseError, RequestTimeoutError
 from notion_client.helpers import collect_paginated_api
@@ -73,7 +72,6 @@ from service.hackathon_inquiry import (
     summary_notion_url,
     summary_org,
 )
-from service.hackathon_leads import build_morning_report
 from service.llm import DEFAULT_MODEL
 from service.notion_transport import get_notion_client
 
@@ -178,14 +176,12 @@ def _find_existing_lead(submission: Submission) -> tuple[str, bool] | None:
     return None
 
 
-def _create_lead(submission: Submission, slack_ts: str, source: str) -> str:
+def _create_lead(submission: Submission, slack_ts: str) -> str:
     """리드 페이지를 상담 페이지 템플릿으로 만들고 URL 을 돌려줍니다."""
     notion = get_notion_client()
     page = notion.pages.create(
         parent={"type": "data_source_id", "data_source_id": LEAD_DATA_SOURCE_ID},
-        properties=notion_properties(
-            submission, OWNER_NOTION_ID, permalink(slack_ts), source
-        ),
+        properties=notion_properties(submission, OWNER_NOTION_ID, permalink(slack_ts)),
         template={"type": "template_id", "template_id": CONSULT_TEMPLATE_ID},
     )
     _fill_intake(page["id"], submission)
@@ -227,7 +223,7 @@ def _fill_intake(page_id: str, submission: Submission) -> None:
 
 
 def _ensure_lead(
-    submission: Submission, slack_ts: str, source: str
+    submission: Submission, slack_ts: str
 ) -> tuple[str, str | None, str | None]:
     """문의를 노션 리드에 잇습니다. 같은 제출이나 같은 기관이 있으면 새로 만들지 않습니다.
 
@@ -236,7 +232,7 @@ def _ensure_lead(
     """
     existing = _find_existing_lead(submission)
     if existing is None:
-        return _create_lead(submission, slack_ts, source), None, None
+        return _create_lead(submission, slack_ts), None, None
     url, same_submission = existing
     if same_submission:
         return url, "이미 등록됨", None
@@ -262,23 +258,8 @@ async def handle_submission(
     if is_test_submission(submission):
         print(f"[hackathon_inquiry] 테스트 제출 건너뜀: {submission.admin_url}")
         return
-    await process_submission(client, submission, message["ts"], "인바운드-폼")
 
-
-async def process_submission(
-    client: AsyncWebClient, submission: Submission, thread_ts: str, source: str
-) -> str:
-    """문의 한 건을 접수합니다 (F1 정리·멘션, F2 노션 등록, F3 견적 초안).
-
-    Args:
-        client: 대표 봇 클라이언트
-        submission: 문의
-        thread_ts: 정리 글을 달 원글 ts
-        source: 노션 유입경로
-
-    Returns:
-        str: 스레드에 단 정리 글
-    """
+    thread_ts = message["ts"]
     business_hours = await business_hours_now()
     assignee, is_backup = await resolve_assignee(client)
     flags: list[str] = []
@@ -288,7 +269,7 @@ async def process_submission(
     notion_error = None
     try:
         notion_url, notion_note, flag = await asyncio.to_thread(
-            _ensure_lead, submission, thread_ts, source
+            _ensure_lead, submission, thread_ts
         )
         if flag:
             flags.append(flag)
@@ -317,7 +298,6 @@ async def process_submission(
     print(f"[hackathon_inquiry] 접수 처리: {submission.org} → {notion_url}")
     if notion_error:
         raise notion_error
-    return text
 
 
 async def _thread(client: AsyncWebClient, ts: str) -> list[dict]:
@@ -360,12 +340,12 @@ async def _form_messages(client: AsyncWebClient, since: datetime) -> list[dict]:
 
 
 async def _inquiry_threads(client: AsyncWebClient, since: datetime):
-    """정리 글이 달린 문의 스레드. 폼 글과 사람이 붙인 문의(문의 등록) 모두.
+    """정리 글이 달린 문의 스레드.
 
     Yields:
         tuple[dict, list[dict], list[dict]]: (원글, 스레드 전체, 정리 글들)
     """
-    for message in await _root_messages(client, since):
+    for message in await _form_messages(client, since):
         if not message.get("reply_count"):
             continue
         thread = await _thread(client, message["ts"])
@@ -621,7 +601,7 @@ async def sync_consult_comments(client: AsyncWebClient) -> None:
     """담당자의 상담 댓글을 노션 상담 페이지로 옮깁니다 (F5). 스케줄러가 2분마다 부릅니다."""
     now = datetime.now(KST)
     me = await bot_user_id(client)
-    for message in await _root_messages(client, now - CONSULT_WINDOW):
+    for message in await _form_messages(client, now - CONSULT_WINDOW):
         latest = message.get("latest_reply")
         if not latest or _consult_scanned.get(message["ts"]) == latest:
             continue
@@ -638,96 +618,3 @@ async def sync_consult_comments(client: AsyncWebClient) -> None:
         if now - ts_to_datetime(comments[-1]["ts"]) < CONSULT_SETTLE:
             continue
         await record_consultation(client, message, comments, notion_url)
-
-
-# ---- 로봇 도구 ----
-
-
-def get_hackathon_tools(
-    client: AsyncWebClient, channel: str, thread_ts: str, user_id: str | None
-) -> list[StructuredTool]:
-    """해커톤 문의 도구. 문의 채널에서는 문의 등록과 점검, 담당자 DM 에서는 점검만.
-
-    Args:
-        client: 대표 봇 클라이언트
-        channel: 대화 중인 채널
-        thread_ts: 대화 중인 스레드
-        user_id: 질문자
-
-    Returns:
-        list[StructuredTool]: 이 대화에 줄 도구. 해당 없으면 빈 목록
-    """
-
-    @tool
-    async def check_hackathon_leads() -> str:
-        """
-        해커톤 리드 파이프라인(노션)을 점검합니다. 오늘 연락할 리드와 자료가 빠진 리드를
-        정리해 돌려줍니다. "점검", "오늘 연락할 리드", "빠진 자료" 같은 요청에 씁니다.
-        돌려받은 글을 고치지 말고 그대로 답하세요.
-
-        Returns:
-            점검 결과. 해당이 없으면 그렇다고 알려 줍니다.
-        """
-        report = await asyncio.to_thread(
-            lambda: build_morning_report(get_notion_client(), datetime.now(KST).date())
-        )
-        return (
-            report.text
-            if report
-            else "오늘 연락할 리드도, 자료가 빠진 리드도 없습니다."
-        )
-
-    @tool
-    async def register_hackathon_inquiry(
-        org: str,
-        contact: str = "",
-        phone: str = "",
-        email: str = "",
-        target: str = "",
-        scale: str = "",
-        schedule: str = "",
-        body: str = "",
-    ) -> str:
-        """
-        사람이 이 스레드에 붙인 해커톤 문의(메일 전달 등)를 접수합니다. 폼으로 들어온
-        문의처럼 스레드에 정리 글을 달고 담당자를 멘션하며 노션 리드에 등록합니다.
-        "문의 등록" 요청에만 씁니다. 값은 원글에 적힌 것만 넣고 지어내지 않습니다.
-
-        Args:
-            org: 기관·학교명
-            contact: 기관 담당자 이름·직함
-            phone: 연락처
-            email: 이메일
-            target: 대상. 학교 / 대학 / 기업 / 기관·지자체 중 하나
-            scale: 규모 원문 (예: "30명", "미정")
-            schedule: 희망 시기 원문
-            body: 문의 내용 전문
-
-        Returns:
-            스레드에 단 정리 글
-        """
-        fields = {
-            "기관명": org,
-            "담당자": contact,
-            "연락처": phone,
-            "이메일": email,
-            "대상": target,
-            "규모": scale,
-            "희망 시기": schedule,
-            "문의 내용": body,
-        }
-        submission = Submission(
-            title="해커톤 문의 새 제출",
-            fields={label: value for label, value in fields.items() if value},
-            admin_url=None,
-        )
-        thread = await _thread(client, thread_ts)
-        if any(_is_summary(m) for m in thread):
-            return "이 스레드는 이미 접수했습니다. 정리 글을 확인하세요."
-        return await process_submission(client, submission, thread_ts, "인바운드-메일")
-
-    if channel == CHANNEL_ID:
-        return [register_hackathon_inquiry, check_hackathon_leads]
-    if channel.startswith("D") and user_id in CONSULT_AUTHORS:
-        return [check_hackathon_leads]
-    return []

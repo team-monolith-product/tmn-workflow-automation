@@ -386,7 +386,6 @@ def get_create_notion_task_tool(
     ) -> str:
         """
         노션에 새로운 작업 페이지를 생성합니다.
-        후속 작업 생성이 요청될 때는 후속 작업 생성 도구를 사용합니다.
         본 도구는 주로 슬랙 대화를 정리하여 노션 작업을 생성할 때 요청됩니다.
 
         Returns:
@@ -490,11 +489,6 @@ def _validate_notion_page_id(value: str) -> str:
     return value
 
 
-# description 은 bare 문자열이 아니라 Field 로 담는다.
-# bare 문자열은 함수형 @tool(Annotated 직접 파싱)에서는 설명으로 인식되지만
-# pydantic BaseModel args_schema 에서는 무시되어, 모델 기반 도구
-# (update_notion_task_status / create_notion_follow_up_task)의 LLM 설명이 사라진다.
-# Field 로 담으면 두 경로 모두에서 동일하게 노출된다.
 NotionPageId = Annotated[
     str,
     AfterValidator(_validate_notion_page_id),
@@ -505,50 +499,6 @@ NotionPageId = Annotated[
         )
     ),
 ]
-
-
-def _update_notion_task_deadline(page_id: str, new_deadline: str) -> None:
-    """노션 타임라인을 갱신합니다. notion-client는 동기라 스레드에서 실행합니다."""
-    notion = get_notion_client()
-    page_data = notion.pages.retrieve(page_id)
-
-    old_start = None
-    timeline_property = page_data["properties"].get("타임라인", {})
-    date_value = timeline_property.get("date", {})
-
-    if date_value:
-        old_start = date_value.get("start")
-
-        if old_start:
-            new_start = old_start
-        else:
-            new_start = new_deadline
-    else:
-        new_start = new_deadline
-
-    new_end = new_deadline
-
-    notion.pages.update(
-        page_id=page_id,
-        properties={"타임라인": {"date": {"start": new_start, "end": new_end}}},
-    )
-
-
-def get_update_notion_task_deadline_tool():
-    """노션 작업 마감일 업데이트 도구를 반환합니다."""
-
-    @tool
-    async def update_notion_task_deadline(
-        page_id: NotionPageId,
-        new_deadline: Annotated[str, "'YYYY-MM-DD' 형태의 문자열"],
-    ):
-        """
-        노션 작업의 타임라인을 변경합니다.
-        주로 노션 작업에 대한 기한, 마감 일자 변경이 요청될 때 쓰입니다.
-        """
-        await asyncio.to_thread(_update_notion_task_deadline, page_id, new_deadline)
-
-    return update_notion_task_deadline
 
 
 def get_update_notion_task_status_tool(data_source_id: str):
@@ -604,75 +554,6 @@ def get_notion_page_tool():
             )
 
     return get_notion_page
-
-
-def _create_notion_follow_up_task(
-    parent_page_id: str, component: str, data_source_id: str
-) -> str:
-    """후속 작업 페이지를 만듭니다. notion-client는 동기라 스레드에서 실행합니다."""
-    notion = get_notion_client()
-    parent_page_data = notion.pages.retrieve(parent_page_id)
-
-    parent_title = parent_page_data["properties"]["제목"]["title"][0]["text"]["content"]
-    parent_component = parent_page_data["properties"]["구성요소"]["multi_select"][0][
-        "name"
-    ]
-
-    if parent_title.endswith(f" - {parent_component}"):
-        title = parent_title.replace(f" - {parent_component}", f" - {component}")
-    else:
-        title = f"{parent_title} - {component}"
-
-    properties = {
-        "제목": {"title": [{"text": {"content": title}}]},
-        "유형": {"select": {"name": "작업 🔨"}},
-        "구성요소": {"multi_select": [{"name": component}]},
-        "상태": {"status": {"name": "대기"}},
-        "선행 작업": {"relation": [{"id": parent_page_id}]},
-    }
-
-    if parent_page_data["properties"]["프로젝트"]["relation"]:
-        properties["프로젝트"] = {
-            "relation": [
-                {"id": parent_page_data["properties"]["프로젝트"]["relation"][0]["id"]}
-            ]
-        }
-
-    response = notion.pages.create(
-        parent={"data_source_id": data_source_id}, properties=properties
-    )
-
-    return response["url"]
-
-
-def get_create_notion_follow_up_task_tool(data_source_id: str):
-    """노션 후속 작업 생성 도구를 반환합니다."""
-
-    component_options = get_component_options(get_notion_client(), data_source_id)
-
-    class CreateNotionFollowUpTaskInput(BaseModel):
-        parent_page_id: NotionPageId
-        component: str = Field(
-            description=f"후속 작업의 구성요소. 가능한 값: {', '.join(component_options)}",
-            json_schema_extra={"enum": component_options},
-        )
-
-    @tool("create_notion_follow_up_task", args_schema=CreateNotionFollowUpTaskInput)
-    async def create_notion_follow_up_task(parent_page_id: str, component: str) -> str:
-        """
-        선행 작업(parent_page_id)에 대하여 후속 작업을 생성합니다.
-        특정 구성 요소에 대해서 생성될 수 있습니다.
-
-        후속 작업 생성이 요청되면 create_notion_task 대신 반드시 이 도구를 사용합니다.
-
-        Returns:
-            생성된 노션 페이지의 URL
-        """
-        return await asyncio.to_thread(
-            _create_notion_follow_up_task, parent_page_id, component, data_source_id
-        )
-
-    return create_notion_follow_up_task
 
 
 def _files_note(message: dict) -> str:
