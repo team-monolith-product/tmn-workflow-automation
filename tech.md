@@ -21,7 +21,7 @@
 app/
 ├── general.py          # @app.event("app_mention") 핸들러
 ├── contents.py         # 콘텐츠팀 전용 핸들러
-└── common.py           # answer() 함수, create_react_agent
+└── common.py           # answer() 함수
 
 현재 모델: OpenAI GPT-4.1
 현재 Tools: Notion, Tavily Search, WebPage

@@ -10,14 +10,15 @@ from datetime import datetime
 from typing import Annotated
 from zoneinfo import ZoneInfo
 
+import requests
+from bs4 import BeautifulSoup
 from cachetools import TTLCache, cached
 from dotenv import load_dotenv
-from langchain_community.document_loaders import WebBaseLoader
-from langchain_community.tools import TavilySearchResults
-from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
+from langchain.agents import create_agent
+from langchain_core.documents import Document
 from langchain_core.tools import tool
 from langchain_openai import ChatOpenAI
-from langgraph.prebuilt import create_react_agent
+from langchain_tavily import TavilySearch
 from md2notionpage.core import parse_md
 from notion_client import APIResponseError
 from notion_client import Client as NotionClient
@@ -25,7 +26,7 @@ from pydantic import AfterValidator, BaseModel, Field, create_model
 from requests.exceptions import ConnectionError, Timeout
 
 from service.knowledge.notion import fetch_user_emails
-from service.llm import DEFAULT_MODEL, RESPONSES_OUTPUT_VERSION, extract_text
+from service.llm import DEFAULT_MODEL, RESPONSES_OUTPUT_VERSION
 from service.notion_markdown import page_to_markdown
 from service.notion_transport import get_notion_client
 from service.slack import SlackThread, is_slack_hosted_file, slack_users_list
@@ -219,7 +220,13 @@ def get_active_projects(
     return project_mapping
 
 
-search_tool = TavilySearchResults(
+class SearchQuery(BaseModel):
+    query: str
+
+
+search_tool = TavilySearch(
+    args_schema=SearchQuery,
+    description="Search the web for up-to-date information and sources.",
     max_results=10,
     search_depth="advanced",
     include_answer=True,
@@ -228,10 +235,21 @@ search_tool = TavilySearchResults(
 )
 
 
-def _load_web_page(url: str):
-    """WebBaseLoader는 동기 HTTP라 스레드에서 실행합니다."""
-    loader = WebBaseLoader(url, requests_kwargs={"timeout": (5, 30)})
-    return loader.load()
+def _load_web_page(url: str) -> list[Document]:
+    with requests.Session() as session:
+        response = session.get(url, timeout=(5, 30))
+    response.encoding = response.apparent_encoding
+    page = BeautifulSoup(
+        response.text, "xml" if url.endswith(".xml") else "html.parser"
+    )
+    metadata = {"source": url}
+    if title := page.title:
+        metadata["title"] = title.get_text()
+    if description := page.find("meta", attrs={"name": "description"}):
+        metadata["description"] = description.get("content", "No description found.")
+    if html := page.html:
+        metadata["language"] = html.get("lang", "No language found.")
+    return [Document(page_content=page.get_text(), metadata=metadata)]
 
 
 @tool
@@ -696,26 +714,22 @@ async def answer(
     }
     today_str = datetime.now(tz=KST).strftime("%Y-%m-%d(%A)")
 
-    messages: list[BaseMessage] = [
-        SystemMessage(
-            content=(
-                "Context:\n"
-                "- You are a helpful assistant who is integrated in Slack.\n"
-                "  Your answer will be sent to the Slack thread.\n"
-                "  Therefore, for normal conversations, you don't have to use Slack Tool.\n"
-                "- We are a edu-tech startup in Korea. So always answer in Korean.\n"
-                f"- Today's date is {today_str}\n"
-                "\n"
-                "**슬랙 텍스트 포맷팅**:\n"
-                "- 슬랙은 마크다운이 아닌 자체 mrkdwn 포맷을 사용합니다.\n"
-                "- Bold: `*텍스트*` (별표 1개, **텍스트** 형식은 작동하지 않음)\n"
-                "- Italic: `_텍스트_` (언더스코어)\n"
-                "- Strikethrough: `~텍스트~` (물결표)\n"
-                "- Code: `` `코드` `` (백틱)\n"
-                "- Code block: ``` ```코드 블록``` ``` (백틱 3개)" + instructions
-            )
-        )
-    ]
+    system_prompt = (
+        "Context:\n"
+        "- You are a helpful assistant who is integrated in Slack.\n"
+        "  Your answer will be sent to the Slack thread.\n"
+        "  Therefore, for normal conversations, you don't have to use Slack Tool.\n"
+        "- We are a edu-tech startup in Korea. So always answer in Korean.\n"
+        f"- Today's date is {today_str}\n"
+        "\n"
+        "**슬랙 텍스트 포맷팅**:\n"
+        "- 슬랙은 마크다운이 아닌 자체 mrkdwn 포맷을 사용합니다.\n"
+        "- Bold: `*텍스트*` (별표 1개, **텍스트** 형식은 작동하지 않음)\n"
+        "- Italic: `_텍스트_` (언더스코어)\n"
+        "- Strikethrough: `~텍스트~` (물결표)\n"
+        "- Code: `` `코드` `` (백틱)\n"
+        "- Code block: ``` ```코드 블록``` ``` (백틱 3개)" + instructions
+    )
 
     history = []
     asked_files = ""
@@ -730,43 +744,59 @@ async def answer(
 
     threads_joined = "\n\n".join(history)
     user_real_name = names.get(user, "Unknown")
-    messages.append(
-        HumanMessage(
-            content=(
-                f"{threads_joined}\n"
-                f"위는 슬랙에서 진행된 대화이다. {user_real_name}이(가) 위 대화에 기반하여 질문함.\n"
-                f"{text}{asked_files}\n"
-            )
-        )
+    question = (
+        f"{threads_joined}\n"
+        f"위는 슬랙에서 진행된 대화이다. {user_real_name}이(가) 위 대화에 기반하여 질문함.\n"
+        f"{text}{asked_files}\n"
+    )
+    await run_slack_agent(
+        client,
+        say,
+        thread.channel,
+        thread.thread_ts,
+        tools,
+        system_prompt,
+        question,
+        recursion_limit=200,
     )
 
-    chat_model = ChatOpenAI(
-        model=DEFAULT_MODEL, output_version=RESPONSES_OUTPUT_VERSION
+
+async def run_slack_agent(
+    client,
+    say,
+    channel: str,
+    thread_ts: str,
+    tools: list,
+    system_prompt: str,
+    question: str,
+    *,
+    recursion_limit: int,
+    temperature: float | None = None,
+) -> None:
+    model = ChatOpenAI(
+        model=DEFAULT_MODEL,
+        output_version=RESPONSES_OUTPUT_VERSION,
+        temperature=temperature,
     )
-    agent_executor = create_react_agent(chat_model, tools)
-
-    # 툴 호출 상태를 슬랙에 표시하는 핸들러
-    tool_status_handler = ToolStatusHandler(
-        say=say, thread_ts=thread.thread_ts, slack_client=client, channel=thread.channel
+    agent = create_agent(model, tools, system_prompt=system_prompt)
+    status = ToolStatusHandler(
+        say=say, thread_ts=thread_ts, slack_client=client, channel=channel
     )
-
-    response = await agent_executor.ainvoke(
-        {"messages": messages},
-        {"callbacks": [tool_status_handler], "recursion_limit": 200},
+    response = await agent.ainvoke(
+        {"messages": [{"role": "user", "content": question}]},
+        {"callbacks": [status], "recursion_limit": recursion_limit},
     )
-
-    agent_answer = extract_text(response["messages"][-1].content)
-    if not agent_answer:
-        agent_answer = "(응답할 내용이 없습니다.)"
-
-    # Slack 메시지 길이 제한(3000자) 대응: 길면 여러 블록으로 분할
-    chunks = [agent_answer[i : i + 3000] for i in range(0, len(agent_answer), 3000)]
-    for chunk in chunks:
+    text = response["messages"][-1].text or "(응답할 내용이 없습니다.)"
+    while text:
+        end = min(3000, len(text))
+        if len(text) > end:
+            end = text.rfind("\n", 0, end) + 1 or end
+        chunk, text = text[:end], text[end:]
         await say(
             {
                 "blocks": [
                     {"type": "section", "text": {"type": "mrkdwn", "text": chunk}}
                 ]
             },
-            thread_ts=thread.thread_ts,
+            thread_ts=thread_ts,
         )
