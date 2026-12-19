@@ -1,12 +1,41 @@
-name: Test
+name: CI
 
-on: [push, pull_request]
+on:
+  pull_request:
+  push:
+    branches: [main]
 
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  test:
+  ruff:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+      - uses: astral-sh/ruff-action@50b599b9a205050662dfba3aa34b43b928eb108c
+        with:
+          version: "0.17.8"
+
+  black:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.14'
+      - run: python -m pip install black==26.12.0
+      - run: python -m black --check --diff .
+
+  pytest:
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -46,3 +75,21 @@ jobs:
           report = ElementTree.parse(Path(os.environ["RUNNER_TEMP"]) / "pytest.xml")
           if report.find(".//skipped") is not None:
               raise SystemExit("Unexpected skipped tests. See the pytest summary.")
+
+  build:
+    needs: [ruff, black, pytest]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      id-token: write
+    uses: team-monolith-product/tmn-gh-actions/.github/workflows/build_v2.yml@main
+    with:
+      env: prd
+      target: main
+      updateTargets: |
+        {
+          "aws": {
+            "imageName": "jce-ecr-workflow-automation-slack-all-prd",
+            "valueFilePath": ["workflow-automation-slack/aws-apne2-prd-service.yaml"]
+          }
+        }
