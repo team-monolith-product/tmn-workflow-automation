@@ -297,7 +297,7 @@ def get_draft_revise(app):
         verbatim: bool,
     ) -> None:
         async def say(payload, thread_ts=thread_ts):
-            await app.client.chat_postMessage(
+            return await app.client.chat_postMessage(
                 channel=channel,
                 thread_ts=thread_ts,
                 text=payload.get("text", "초안을 다시 썼습니다"),
