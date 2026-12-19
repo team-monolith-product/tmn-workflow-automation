@@ -8,10 +8,8 @@ from service.slack import read_thread
 
 from .common import (
     answer,
-    get_create_notion_follow_up_task_tool,
     get_create_notion_task_tool,
     get_notion_page_tool,
-    get_update_notion_task_deadline_tool,
     get_update_notion_task_status_tool,
     get_web_page_from_url,
     search_tool,
@@ -70,12 +68,8 @@ def register_contents_handlers(app_contents):
                 app_contents.client,
                 CONTENTS_PROJECT_DATA_SOURCE_ID,
             ),
-            get_update_notion_task_deadline_tool(),
             await asyncio.to_thread(
                 get_update_notion_task_status_tool, CONTENTS_DATA_SOURCE_ID
-            ),
-            await asyncio.to_thread(
-                get_create_notion_follow_up_task_tool, CONTENTS_DATA_SOURCE_ID
             ),
             get_notion_page_tool(),
         ]

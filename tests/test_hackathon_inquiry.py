@@ -307,7 +307,7 @@ def env(monkeypatch):
     monkeypatch.setattr(
         app_inquiry,
         "_create_lead",
-        lambda s, ts, source: created.append(s.org) or "https://notion.so/lead",
+        lambda s, ts: created.append(s.org) or "https://notion.so/lead",
     )
     return created
 
@@ -332,7 +332,7 @@ async def test_노션_등록이_실패해도_담당자를_멘션하고_오류는
     env, monkeypatch
 ):
     # Given : 노션 통합이 리드 DB 에 접근하지 못하면
-    def fail(s, ts, source):
+    def fail(s, ts):
         raise RequestTimeoutError
 
     monkeypatch.setattr(app_inquiry, "_create_lead", fail)
@@ -623,7 +623,7 @@ def test_옮길_댓글은_담당자가_정리_글_뒤에_달고_봇_이모지가
             "reactions": [{"name": "memo", "users": ["UBOT"]}],
         },
         {"ts": "5.0", "user": "UX", "text": "다른 사람"},
-        {"ts": "6.0", "user": "UO", "text": "<@UBOT> 점검해줘"},
+        {"ts": "6.0", "user": "UO", "text": "<@UBOT> 요약해줘"},
         {"ts": "7.0", "user": "UO", "text": "새 상담 내용"},
     ]
     pending = pending_comments(thread, "3.0", {"UO"}, "UBOT")
@@ -749,47 +749,6 @@ async def test_상담이_아닌_짧은_댓글은_노션에_쓰지_않고_표시�
         channel=app_inquiry.CHANNEL_ID, timestamp=comment["ts"], name="heavy_minus_sign"
     )
     client.chat_postMessage.assert_not_called()
-
-
-# ---- 로봇 도구 ----
-
-
-async def test_문의_등록은_붙인_문의를_인바운드_메일로_접수한다(env, monkeypatch):
-    sources = []
-    monkeypatch.setattr(
-        app_inquiry,
-        "_create_lead",
-        lambda s, ts, source: sources.append(source) or "https://notion.so/lead",
-    )
-    root = {"ts": "1.0", "user": "UX", "text": "메일로 온 문의 붙입니다 ..."}
-    client = _client([], [root])
-    tools = app_inquiry.get_hackathon_tools(client, app_inquiry.CHANNEL_ID, "1.0", "UX")
-    register = next(t for t in tools if t.name == "register_hackathon_inquiry")
-
-    text = await register.ainvoke(
-        {"org": "마바고등학교", "contact": "김교사", "target": "학교", "scale": "30명"}
-    )
-
-    assert sources == ["인바운드-메일"]
-    assert "기관: 마바고등학교 (고교·K12)" in text
-    assert client.chat_postMessage.call_args.kwargs["thread_ts"] == "1.0"
-
-
-def test_해커톤_문의_도구는_문의_채널과_담당자_DM_에서만_준다():
-    client = AsyncMock()
-
-    def names(tools):
-        return sorted(t.name for t in tools)
-
-    assert names(
-        app_inquiry.get_hackathon_tools(client, app_inquiry.CHANNEL_ID, "1.0", "UX")
-    ) == ["check_hackathon_leads", "register_hackathon_inquiry"]
-    assert names(
-        app_inquiry.get_hackathon_tools(
-            client, "D123", "1.0", app_inquiry.OWNER_USER_ID
-        )
-    ) == ["check_hackathon_leads"]
-    assert app_inquiry.get_hackathon_tools(client, "C999", "1.0", "UX") == []
 
 
 def _motive(text: str = "계기 (사업명, 목적, 누가 원하는지):") -> dict:

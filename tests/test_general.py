@@ -244,8 +244,6 @@ async def test_athena_tool_posts_result_to_thread():
         name: (lambda *args, name=name, **kwargs: name)
         for name in (
             "get_create_notion_task_tool",
-            "get_create_notion_follow_up_task_tool",
-            "get_update_notion_task_deadline_tool",
             "get_update_notion_task_status_tool",
             "get_notion_page_tool",
         )

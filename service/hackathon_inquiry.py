@@ -399,7 +399,6 @@ def notion_properties(
     submission: Submission,
     owner_notion_id: str,
     slack_permalink: str,
-    source: str = "인바운드-폼",
 ) -> dict:
     """리드 파이프라인 새 페이지의 속성을 만듭니다.
 
@@ -409,7 +408,6 @@ def notion_properties(
         submission: 폼 제출
         owner_notion_id: 담당 노션 사용자 ID
         slack_permalink: 폼 원글 링크
-        source: 노션 유입경로. 사람이 붙인 메일 문의는 인바운드-메일
 
     Returns:
         dict: pages.create 의 properties
@@ -420,7 +418,7 @@ def notion_properties(
         },
         "진행상태": {"select": {"name": "문의접수"}},
         "담당": {"people": [{"id": owner_notion_id}]},
-        "유입경로": {"select": {"name": source}},
+        "유입경로": {"select": {"name": "인바운드-폼"}},
     }
     submitted_at = parse_submitted_at(submission)
     if submitted_at:
@@ -580,7 +578,7 @@ def summary_notion_url(summary_text: str) -> str | None:
 
 
 def summary_org(summary_text: str) -> str:
-    """정리 글의 기관명. 사람이 붙인 문의는 원글이 폼이 아니라 여기서 읽습니다."""
+    """정리 글의 기관명."""
     match = ORG_LINE_RE.search(summary_text)
     return match.group(1) if match else "(기관명 없음)"
 
