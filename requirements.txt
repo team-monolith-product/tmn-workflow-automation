@@ -1,4 +1,3 @@
-black
 python-dotenv
 slack-bolt
 openai
@@ -6,35 +5,30 @@ notion-client==2.7.0
 md2notionpage
 cachetools
 requests
-notion-to-md-py @ git+https://github.com/team-monolith-product/notion-to-md-py.git@main
+notion-to-md-py @ git+https://github.com/team-monolith-product/notion-to-md-py.git@149918998e463a87292cade515dd0332f537ce6d
 langchain-community
 langchain-openai
 langgraph
-langchain-google-community
 tavily-python
 beautifulsoup4
 cryptography
 lxml
 aiohttp
-browser-use
 markdown
-pypandoc_binary
 tabulate[widechars]
 redis
 psycopg[binary]
 PyGithub
 PyJWT[crypto]>=2.10,<3
-pytest
-pytest-asyncio
 fastapi
-mcp
+mcp==2.3.0
 uvicorn[standard]
 pydantic
 boto3
 pandas
 Pillow
 matplotlib
-sentry-sdk[fastapi]
+sentry-sdk
 PyYAML
 apscheduler
 # 내부 표면에 기댄다(http_client.fetch_sheet_metadata·values_batch_get,

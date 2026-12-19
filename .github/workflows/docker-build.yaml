@@ -5,6 +5,7 @@ on:
     paths:
       - Dockerfile
       - requirements.txt
+      - constraints.txt
       - .dockerignore
       - .github/workflows/docker-build.yaml
 
