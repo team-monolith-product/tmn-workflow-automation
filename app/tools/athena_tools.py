@@ -278,7 +278,3 @@ async def read_only_athena_query(
         return format_query_results_as_markdown(results)
     except Exception as e:
         return f"쿼리 실행 중 오류 발생: {e!s}"
-
-
-# 기본 tool (backward compatibility를 위해 유지)
-execute_athena_query = get_execute_athena_query_tool()
