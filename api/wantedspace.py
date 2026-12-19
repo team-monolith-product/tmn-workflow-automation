@@ -6,6 +6,7 @@ import datetime
 import os
 import time
 from typing import Literal
+from urllib.parse import parse_qsl, urlsplit
 
 import requests
 
@@ -81,9 +82,7 @@ def get_workevent(
     if email:
         query["email"] = email
 
-    headers = {"Authorization": os.environ.get("WANTEDSPACE_API_SECRET")}
-    response = requests_get_with_retry(url, params=query, headers=headers)
-    return response.json()
+    return _get_all_pages(url, query)
 
 
 def get_worktime(date: str):
@@ -154,9 +153,29 @@ def get_worktime(date: str):
     """
     url = "https://api.wantedspace.ai/tools/openapi/worktime/"
     query = {"date": date, "key": os.environ.get("WANTEDSPACE_API_KEY")}
+    return _get_all_pages(url, query)
+
+
+def _get_all_pages(url: str, query: dict) -> dict:
     headers = {"Authorization": os.environ.get("WANTEDSPACE_API_SECRET")}
-    response = requests_get_with_retry(url, params=query, headers=headers)
-    return response.json()
+    params = query
+    seen = set()
+    results = []
+    while True:
+        response = requests_get_with_retry(url, params=params, headers=headers)
+        if response.status_code != 200:
+            raise requests.HTTPError(f"Wantedspace HTTP {response.status_code}")
+        page = response.json()
+        results.extend(page["results"])
+        if not page.get("next"):
+            if page.get("count", len(results)) != len(results):
+                raise ValueError("Wantedspace 조회 건수 불일치")
+            return {**page, "previous": None, "results": results}
+        params = dict(parse_qsl(urlsplit(page["next"]).query)) | query
+        key = frozenset(params.items())
+        if key in seen or params == query:
+            raise ValueError("Wantedspace 페이지 반복")
+        seen.add(key)
 
 
 def requests_get_with_retry(

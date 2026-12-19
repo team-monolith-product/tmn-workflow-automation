@@ -31,7 +31,7 @@ from service.knowledge.query import (
     run_query,
 )
 from service.llm import DEFAULT_MODEL, RESPONSES_OUTPUT_VERSION
-from service.slack import get_users_by_email
+from service.slack import get_users_by_email_async
 from service.teams import PRODUCT_USERGROUP_IDS, TEAM_USERGROUP_IDS
 from service.worktime import get_working_emails
 
@@ -56,7 +56,7 @@ async def route_bug(
         )
 
     working = await asyncio.to_thread(get_working_emails)
-    users = await get_users_by_email(slack_client)
+    users = await get_users_by_email_async(slack_client)
     emails = {user["id"]: email for email, user in users.items()}
 
     async def group_members(group_id: str) -> list[str]:
