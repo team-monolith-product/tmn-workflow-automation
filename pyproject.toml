@@ -27,7 +27,6 @@ dependencies = [
     "md2notionpage",
     "notion-client==2.7.0",
     "notion-to-md-py",
-    "openai",
     "pandas",
     "pillow",
     "psycopg[binary]",
