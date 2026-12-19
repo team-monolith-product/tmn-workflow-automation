@@ -59,6 +59,9 @@ lint = ["black", "ruff==0.17.8"]
 [tool.uv.sources]
 notion-to-md-py = { git = "https://github.com/team-monolith-product/notion-to-md-py.git", rev = "149918998e463a87292cade515dd0332f537ce6d" }
 
+[tool.black]
+target-version = []
+
 [tool.pytest]
 asyncio_mode = "auto"
 markers = ["external"]
