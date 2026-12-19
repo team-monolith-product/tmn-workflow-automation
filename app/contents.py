@@ -2,6 +2,8 @@
 콘텐츠 비서 봇 전용 로직
 """
 
+import asyncio
+
 from .common import (
     answer,
     get_create_notion_follow_up_task_tool,
@@ -60,7 +62,8 @@ def register_contents_handlers(app_contents):
         )
 
         notion_tools = [
-            get_create_notion_task_tool(
+            await asyncio.to_thread(
+                get_create_notion_task_tool,
                 user,
                 slack_thread_url,
                 CONTENTS_DATA_SOURCE_ID,
@@ -68,8 +71,12 @@ def register_contents_handlers(app_contents):
                 CONTENTS_PROJECT_DATA_SOURCE_ID,
             ),
             get_update_notion_task_deadline_tool(),
-            get_update_notion_task_status_tool(CONTENTS_DATA_SOURCE_ID),
-            get_create_notion_follow_up_task_tool(CONTENTS_DATA_SOURCE_ID),
+            await asyncio.to_thread(
+                get_update_notion_task_status_tool, CONTENTS_DATA_SOURCE_ID
+            ),
+            await asyncio.to_thread(
+                get_create_notion_follow_up_task_tool, CONTENTS_DATA_SOURCE_ID
+            ),
             get_notion_page_tool(),
         ]
         tools = [search_tool, get_web_page_from_url] + notion_tools

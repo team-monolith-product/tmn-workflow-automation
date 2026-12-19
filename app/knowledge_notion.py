@@ -17,10 +17,9 @@ NOTION_WEBHOOK_VERIFICATION_TOKEN에 넣어두어야 합니다.
 import os
 from typing import Any
 
-from cachetools import TTLCache
 from fastapi import APIRouter, BackgroundTasks, Header, HTTPException, Request, status
 
-from app.common import notion, notion_page_to_markdown
+from app.common import notion_page_to_markdown
 from app.knowledge import DISTILL_DELAY_SECONDS
 from service.db import connect
 from service.knowledge.ingest import upsert_item
@@ -40,23 +39,9 @@ from service.knowledge.notion_events import (
     verify_signature,
 )
 from service.knowledge.register import upsert_source
+from service.notion_transport import get_notion_client
 
 router = APIRouter()
-
-# 작성자 매핑은 이벤트마다 다시 받을 만한 것이 아니다. 사람이 100명 남짓이고
-# 새 계정이 한 시간 늦게 잡혀도 author가 bot:<id>로 한 번 적힐 뿐이다.
-_user_emails: TTLCache = TTLCache(maxsize=1, ttl=3600)
-
-
-def _notion_user_emails() -> dict[str, str]:
-    """노션 사용자 ID → 이메일 매핑을 캐시해 돌려줍니다.
-
-    Returns:
-        dict[str, str]: 이메일이 있는 사람 계정만 담은 매핑
-    """
-    if "emails" not in _user_emails:
-        _user_emails["emails"] = fetch_user_emails(notion)
-    return _user_emails["emails"]
 
 
 def ingest_page(page_id: str) -> str:
@@ -68,6 +53,7 @@ def ingest_page(page_id: str) -> str:
     Returns:
         str: 처리 결과를 적은 한 줄
     """
+    notion = get_notion_client()
     page = notion.pages.retrieve(page_id)
 
     # 이벤트는 순서가 보장되지 않는다. 지운 뒤의 갱신 이벤트가 늦게 도착하면
@@ -106,7 +92,7 @@ def ingest_page(page_id: str) -> str:
                 page=page,
                 markdown=markdown,
                 distill_delay_seconds=DISTILL_DELAY_SECONDS,
-                user_emails=_notion_user_emails(),
+                user_emails=fetch_user_emails(notion),
             ),
         )
         moved = delete_page(conn, page_id, keep=data_source_id)

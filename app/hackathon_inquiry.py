@@ -75,8 +75,7 @@ from service.hackathon_inquiry import (
 )
 from service.hackathon_leads import build_morning_report
 from service.llm import DEFAULT_MODEL
-
-from .common import notion
+from service.notion_transport import get_notion_client
 
 # 이 시각 이전 제출은 사람이 이미 처리했다. 배포 직후 지난 글에 일제히 답하지 않도록.
 START_AT = datetime(2026, 11, 16, 14, 0, tzinfo=KST)
@@ -146,6 +145,7 @@ def _find_existing_lead(submission: Submission) -> tuple[str, bool] | None:
     Returns:
         tuple[str, bool] | None: (페이지 URL, 같은 제출인지). 없으면 None
     """
+    notion = get_notion_client()
     if submission.admin_url:
         same = notion.data_sources.query(
             data_source_id=LEAD_DATA_SOURCE_ID,
@@ -180,6 +180,7 @@ def _find_existing_lead(submission: Submission) -> tuple[str, bool] | None:
 
 def _create_lead(submission: Submission, slack_ts: str, source: str) -> str:
     """리드 페이지를 상담 페이지 템플릿으로 만들고 URL 을 돌려줍니다."""
+    notion = get_notion_client()
     page = notion.pages.create(
         parent={"type": "data_source_id", "data_source_id": LEAD_DATA_SOURCE_ID},
         properties=notion_properties(
@@ -201,6 +202,7 @@ def _fill_intake(page_id: str, submission: Submission) -> None:
 
     스레드에서 to_thread 로 돌므로 time.sleep 이 루프를 막지 않습니다.
     """
+    notion = get_notion_client()
     for _ in range(TEMPLATE_WAIT_TRIES):
         layout = parse_consult_layout(
             collect_paginated_api(notion.blocks.children.list, block_id=page_id)
@@ -510,6 +512,7 @@ class ConsultPage:
 
 def _read_consult_page(page_id: str) -> ConsultPage:
     """상담 페이지의 속성과 본문 구조를 읽습니다."""
+    notion = get_notion_client()
     properties = notion.pages.retrieve(page_id=page_id)["properties"]
     layout = parse_consult_layout(
         collect_paginated_api(notion.blocks.children.list, block_id=page_id)
@@ -536,6 +539,7 @@ def _write_consult_page(
     속성·표는 빈 칸만 채우므로 다시 돌아도 같은 결과지만, 토글은 붙일 때마다 하나씩 늘어납니다.
     앞 단계에서 실패하면 토글 없이 멈추고, 📝 가 없으니 다음 회차에 처음부터 다시 합니다.
     """
+    notion = get_notion_client()
     if property_updates:
         notion.pages.update(page_id=page_id, properties=property_updates)
     for row_id, cells in row_updates:
@@ -665,7 +669,7 @@ def get_hackathon_tools(
             점검 결과. 해당이 없으면 그렇다고 알려 줍니다.
         """
         report = await asyncio.to_thread(
-            build_morning_report, notion, datetime.now(KST).date()
+            lambda: build_morning_report(get_notion_client(), datetime.now(KST).date())
         )
         return (
             report.text

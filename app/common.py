@@ -3,14 +3,14 @@
 """
 
 import asyncio
-import os
 import re
+import threading
 import unicodedata
 from datetime import datetime
 from typing import Annotated
 from zoneinfo import ZoneInfo
 
-from cachetools import TTLCache
+from cachetools import TTLCache, cached
 from dotenv import load_dotenv
 from langchain_community.document_loaders import WebBaseLoader
 from langchain_community.tools import TavilySearchResults
@@ -24,9 +24,10 @@ from notion_client import Client as NotionClient
 from pydantic import AfterValidator, BaseModel, Field, create_model
 from requests.exceptions import ConnectionError, Timeout
 
+from service.knowledge.notion import fetch_user_emails
 from service.llm import DEFAULT_MODEL, RESPONSES_OUTPUT_VERSION, extract_text
 from service.notion_markdown import page_to_markdown
-from service.notion_transport import build_client as build_notion_http_client
+from service.notion_transport import get_notion_client
 from service.slack import is_slack_hosted_file, slack_users_list
 
 from .tool_status_handler import ToolStatusHandler
@@ -123,44 +124,19 @@ def _collect_nested_text(blocks: list, indent_level: int = 0) -> str:
 # 시간대 설정
 KST = ZoneInfo("Asia/Seoul")
 
-# 노션 클라이언트 초기화. 한도를 지키는 전송 계층을 끼워 프로세스 전체가
-# 한 계량기를 쓴다.
-notion = NotionClient(
-    auth=os.environ.get("NOTION_TOKEN", "").strip(), client=build_notion_http_client()
-)
-
 
 def notion_page_to_markdown(page_id: str) -> str:
     """노션 페이지를 마크다운 문자열로 변환한다."""
-    return page_to_markdown(notion, page_id)
+    return page_to_markdown(get_notion_client(), page_id)
 
 
-_cache_notion_users = TTLCache(maxsize=100, ttl=3600)
-_cache_database_schema = TTLCache(maxsize=10, ttl=3600)
-
-
-async def notion_users_list(client: NotionClient):
-    """
-    노션 사용자 목록을 조회한다.
-    """
-    if "notion_users_list" in _cache_notion_users:
-        return _cache_notion_users["notion_users_list"]
-
-    resp = client.users.list()
-    _cache_notion_users["notion_users_list"] = resp
-    return resp
-
-
+@cached(cache=TTLCache(maxsize=10, ttl=3600), condition=threading.Condition())
 def get_data_source_schema(client: NotionClient, data_source_id: str):
     """
     노션 데이터 소스 스키마를 조회한다.
     Notion API 2025-09-03 버전부터 database와 data source가 분리되어
     properties는 data source 레벨에 있다.
     """
-    cache_key = f"data_source_schema_{data_source_id}"
-    if cache_key in _cache_database_schema:
-        return _cache_database_schema[cache_key]
-
     # data source 조회
     data_source = client.data_sources.retrieve(data_source_id)
 
@@ -171,7 +147,6 @@ def get_data_source_schema(client: NotionClient, data_source_id: str):
             f"Available keys: {list(data_source.keys())}"
         )
 
-    _cache_database_schema[cache_key] = data_source
     return data_source
 
 
@@ -276,21 +251,13 @@ async def get_web_page_from_url(
         )
 
 
-async def _get_notion_assignee_id(user_email: str | None) -> str | None:
+def _get_notion_assignee_id(user_email: str | None) -> str | None:
     """노션 사용자 ID를 가져옵니다."""
     if not user_email:
         return None
 
-    notion_users = await notion_users_list(notion)
-    matched_notion_user = next(
-        (
-            user
-            for user in notion_users["results"]
-            if user["type"] == "person" and user["person"]["email"] == user_email
-        ),
-        None,
-    )
-    return matched_notion_user["id"] if matched_notion_user else None
+    emails = fetch_user_emails(get_notion_client())
+    return next((uid for uid, email in emails.items() if email == user_email), None)
 
 
 def get_create_notion_task_tool(
@@ -320,9 +287,10 @@ def get_create_notion_task_tool(
         user_dict = {user["id"]: user for user in user_info_list["members"]}
         user_profile = user_dict.get(user_id, {})
         user_email = user_profile.get("profile", {}).get("email")
-        return await _get_notion_assignee_id(user_email)
+        return await asyncio.to_thread(_get_notion_assignee_id, user_email)
 
     # 데이터 소스에서 실제 옵션들을 가져와서 동적으로 스키마 구성
+    notion = get_notion_client()
     task_type_options = get_task_type_options(notion, data_source_id)
     component_options = get_component_options(notion, data_source_id)
 
@@ -453,6 +421,7 @@ def _create_notion_task_page(
     blocks: str | None,
 ) -> str:
     """작업 페이지와 본문 블록을 만듭니다. notion-client는 동기라 스레드에서 실행합니다."""
+    notion = get_notion_client()
     response = notion.pages.create(
         parent={"data_source_id": data_source_id}, properties=properties
     )
@@ -522,6 +491,7 @@ NotionPageId = Annotated[
 
 def _update_notion_task_deadline(page_id: str, new_deadline: str) -> None:
     """노션 타임라인을 갱신합니다. notion-client는 동기라 스레드에서 실행합니다."""
+    notion = get_notion_client()
     page_data = notion.pages.retrieve(page_id)
 
     old_start = None
@@ -567,6 +537,7 @@ def get_update_notion_task_status_tool(data_source_id: str):
     """노션 작업 상태 업데이트 도구를 반환합니다."""
 
     # 데이터 소스에서 실제 상태 옵션들을 가져와서 Pydantic 모델 생성
+    notion = get_notion_client()
     status_options = get_status_options(notion, data_source_id)
 
     # 동적으로 Field 생성하여 enum constraint 추가
@@ -621,6 +592,7 @@ def _create_notion_follow_up_task(
     parent_page_id: str, component: str, data_source_id: str
 ) -> str:
     """후속 작업 페이지를 만듭니다. notion-client는 동기라 스레드에서 실행합니다."""
+    notion = get_notion_client()
     parent_page_data = notion.pages.retrieve(parent_page_id)
 
     parent_title = parent_page_data["properties"]["제목"]["title"][0]["text"]["content"]
@@ -658,7 +630,7 @@ def _create_notion_follow_up_task(
 def get_create_notion_follow_up_task_tool(data_source_id: str):
     """노션 후속 작업 생성 도구를 반환합니다."""
 
-    component_options = get_component_options(notion, data_source_id)
+    component_options = get_component_options(get_notion_client(), data_source_id)
 
     class CreateNotionFollowUpTaskInput(BaseModel):
         parent_page_id: NotionPageId

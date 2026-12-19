@@ -12,10 +12,12 @@
 """
 
 import json
+import threading
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import Any
 
+from cachetools import TTLCache, cached
 from notion_client import Client
 
 from service.knowledge.ingest import compute_content_hash
@@ -35,6 +37,7 @@ PAGE_SIZE = 100
 MIN_BODY_CHARS = 100
 
 
+@cached(cache=TTLCache(maxsize=1, ttl=3600), condition=threading.Condition())
 def fetch_user_emails(client: Client) -> dict[str, str]:
     """노션 사용자 ID를 이메일로 바꾸는 매핑을 만듭니다.
 

@@ -9,36 +9,32 @@
 이 스크립트를 사용하면 개발자는 노션 API와의 통신이 원활한지 확인하고, 이후의 개발 작업에 필요한 정확한 데이터베이스 ID를 확보할 수 있습니다.
 """
 
-import os
+import sys
+from pathlib import Path
 
-import requests
+sys.path.insert(0, str(Path(__file__).parent.parent))
+
 from dotenv import load_dotenv
+from notion_client.helpers import iterate_paginated_api
 
-# Load environment variables
-load_dotenv()
-
-# Notion API credentials
-NOTION_TOKEN = os.getenv("NOTION_TOKEN")
+from service.notion_transport import get_notion_client
 
 
 def search_databases():
-    url = "https://api.notion.com/v1/search"
-    headers = {
-        "Authorization": f"Bearer {NOTION_TOKEN}",
-        "Notion-Version": "2022-06-28",
-        "Content-Type": "application/json",
-    }
-    payload = {"filter": {"value": "database", "property": "object"}}
-    response = requests.post(url, json=payload, headers=headers, timeout=30)
-    response.raise_for_status()
-    data = response.json()
-    print(data)
-    return data["results"]
+    notion = get_notion_client()
+    seen = set()
+    for source in iterate_paginated_api(
+        notion.search, filter={"value": "data_source", "property": "object"}
+    ):
+        database_id = source["parent"]["database_id"]
+        if database_id not in seen:
+            seen.add(database_id)
+            yield notion.databases.retrieve(database_id)
 
 
 def main():
-    databases = search_databases()
-    for db in databases:
+    load_dotenv()
+    for db in search_databases():
         db_id = db["id"]
         db_title = db["title"][0]["plain_text"] if db["title"] else "Untitled"
         print(f"Database Title: {db_title}")

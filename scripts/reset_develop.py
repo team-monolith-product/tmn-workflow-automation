@@ -28,6 +28,7 @@ from notion_client import Client as NotionClient
 from slack_sdk import WebClient
 
 from service.github import get_github_client
+from service.notion_transport import get_notion_client
 from service.slack import get_email_to_user_id
 
 # 환경 변수 로드
@@ -217,7 +218,7 @@ def main(
         return f"`{repo_name}` 의 develop 은 이미 main 과 같습니다."
 
     slack_client = WebClient(token=os.environ["SLACK_BOT_TOKEN"])
-    notion = NotionClient(auth=os.environ["NOTION_TOKEN"], notion_version="2025-09-03")
+    notion = get_notion_client()
     task_page_ids = get_task_page_ids(notion, get_open_pull_urls(repo))
     emails = get_assignee_emails(
         notion, [page_id for ids in task_page_ids.values() for page_id in ids]

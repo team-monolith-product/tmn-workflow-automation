@@ -634,7 +634,7 @@ def test_노션_쓰기가_중간에_실패하면_통화_기록을_붙이지_않�
     # Given : 속성 고치기가 실패하는 노션
     notion = MagicMock()
     notion.pages.update.side_effect = RuntimeError("노션 오류")
-    monkeypatch.setattr(app_inquiry, "notion", notion)
+    monkeypatch.setattr(app_inquiry, "get_notion_client", lambda: notion)
 
     # When : 상담 페이지에 쓰면
     with pytest.raises(RuntimeError):
@@ -880,7 +880,7 @@ def test_템플릿_본문이_생길_때까지_기다렸다가_적는다(monkeypa
 
     notion = MagicMock()
     notion.blocks.children.list.side_effect = list_children
-    monkeypatch.setattr(app_inquiry, "notion", notion)
+    monkeypatch.setattr(app_inquiry, "get_notion_client", lambda: notion)
     monkeypatch.setattr(app_inquiry.time, "sleep", lambda s: None)
 
     submission = Submission(

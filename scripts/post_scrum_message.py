@@ -23,6 +23,7 @@ from service.config import (
     ScrumSquadConfig,
     load_config,
 )
+from service.notion_transport import get_notion_client
 from service.slack import find_thread_ts_by_text, get_email_to_user_id
 
 # 환경 변수 로드
@@ -41,9 +42,7 @@ def main():
 
     config = load_config()
 
-    notion = NotionClient(
-        auth=os.environ.get("NOTION_TOKEN"), notion_version="2025-09-03"
-    )
+    notion = get_notion_client()
     slack_client = WebClient(token=os.environ.get("SLACK_BOT_TOKEN"))
 
     # 이메일 -> Slack User ID 매핑
