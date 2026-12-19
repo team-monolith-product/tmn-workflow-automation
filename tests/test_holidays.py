@@ -1,42 +1,56 @@
-"""
-공휴일 서비스 테스트
-공공데이터포털 API에 누락된 휴일의 수동 보정 로직 검증
-"""
+from datetime import date
 
-from unittest.mock import patch
+import pytest
+from requests import Timeout
 
-from service.holidays import get_public_holidays
+from service import holidays
+from service.business_days import (
+    count_business_days,
+    get_business_days_in_range,
+    get_nth_business_day_from,
+    is_business_day,
+)
 
-
-def _empty_response():
-    return {"response": {"body": {"items": {}}}}
-
-
-@patch("service.holidays.get_rest_de_info")
-def test_labor_day_added_every_year(mock_get_rest_de_info):
-    """근로자의 날(5/1)은 매년 수동으로 추가되어야 함"""
-    mock_get_rest_de_info.return_value = _empty_response()
-
-    holidays = get_public_holidays(2025, 5)
-
-    assert "2025-05-01" in holidays
+pytestmark = pytest.mark.usefixtures("fresh_holiday_cache")
 
 
-@patch("service.holidays.get_rest_de_info")
-def test_2026_08_substitute_holiday_added(mock_get_rest_de_info):
-    """2026년 8월은 광복절 대체공휴일(8/17)이 API 누락분으로 수동 추가되어야 함"""
-    mock_get_rest_de_info.return_value = _empty_response()
+def test_calendar_reuses_months_and_respects_direction(monkeypatch):
+    calls = []
 
-    holidays = get_public_holidays(2026, 8)
+    def fetch(year, month):
+        calls.append((year, month))
+        items = {
+            4: {"locdate": 20250430, "isHoliday": "Y"},
+            5: [
+                {"locdate": 20250502, "isHoliday": "N"},
+                {"locdate": 20250505, "isHoliday": "Y"},
+            ],
+        }
+        return {"response": {"body": {"items": {"item": items[month]}}}}
 
-    assert "2026-08-17" in holidays
+    monkeypatch.setattr(holidays, "get_rest_de_info", fetch)
+    start, end = date(2025, 4, 29), date(2025, 5, 6)
+    assert get_business_days_in_range(start, end) == [start, date(2025, 5, 2)]
+    assert count_business_days(end, start) == -2
+    assert count_business_days(start, end, exclude_holidays=False) == 5
+    assert get_nth_business_day_from(start, 2) == end
+    assert not is_business_day(date(2025, 5, 1))
+    assert calls == [(2025, 4), (2025, 5)]
 
 
-@patch("service.holidays.get_rest_de_info")
-def test_2026_08_correction_is_year_specific(mock_get_rest_de_info):
-    """8/17 보정은 2026년에 한정되어야 하며 다른 연도의 8월에는 적용되지 않아야 함"""
-    mock_get_rest_de_info.return_value = _empty_response()
+def test_failed_month_is_retried_and_manual_corrections_still_apply(monkeypatch):
+    def fetch(year, month):
+        if year == 2026:
+            raise Timeout
+        return {"response": {"body": {"items": ""}}}
 
-    holidays = get_public_holidays(2027, 8)
-
-    assert "2027-08-17" not in holidays
+    monkeypatch.setattr(holidays, "get_rest_de_info", fetch)
+    assert not is_business_day(date(2026, 8, 17))
+    assert is_business_day(date(2027, 8, 17))
+    holiday = {"locdate": 20260818, "isHoliday": "Y"}
+    monkeypatch.setattr(
+        holidays,
+        "get_rest_de_info",
+        lambda year, month: {"response": {"body": {"items": {"item": holiday}}}},
+    )
+    assert not is_business_day(date(2026, 8, 18))

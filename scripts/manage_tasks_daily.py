@@ -15,9 +15,8 @@ from openai import OpenAI
 from slack_sdk import WebClient
 
 from api.wantedspace import get_workevent
-from service.business_days import get_nth_business_day_from
+from service.business_days import count_business_days, get_nth_business_day_from
 from service.config import NotionDBConfig, load_config
-from service.holidays import get_public_holidays
 from service.llm import DEFAULT_MODEL
 from service.notion_transport import get_notion_client
 from service.slack import get_email_to_user_id
@@ -751,25 +750,11 @@ def _format_tasks_for_llm(tasks: list[dict], today) -> str:
     weekday_names = ["월", "화", "수", "목", "금", "토", "일"]
     today_weekday = weekday_names[today.weekday()]
 
-    # 향후 2개월 공휴일 조회
-    holidays = get_public_holidays(today.year, today.month)
-    next_month = today.month + 1
-    next_year = today.year
-    if next_month > 12:
-        next_month = 1
-        next_year += 1
-    holidays.update(get_public_holidays(next_year, next_month))
-
-    # 향후 4주간의 영업일 수 계산
     business_days_info = []
     for week_offset in range(4):
         week_start = today + timedelta(days=7 * week_offset)
         week_end = week_start + timedelta(days=6)
-        biz_days = 0
-        for d in range(7):
-            check_date = week_start + timedelta(days=d)
-            if check_date.weekday() < 5 and check_date.isoformat() not in holidays:
-                biz_days += 1
+        biz_days = count_business_days(week_start, week_end + timedelta(days=1))
         business_days_info.append(
             f"  - {week_start.strftime('%m/%d')}~{week_end.strftime('%m/%d')}: 영업일 {biz_days}일"
         )

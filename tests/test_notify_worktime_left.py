@@ -55,7 +55,7 @@ def response(status=200, **body):
 
 
 @pytest.fixture
-def slack():
+def slack(fresh_holiday_cache):
     client = Mock(spec_set=WebClient)
     client.users_list.return_value = [
         {
