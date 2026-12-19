@@ -9,7 +9,6 @@ from app.background import run_in_background
 logger = logging.getLogger(__name__)
 
 _JOBS = {
-    "validate_customer_reports": ("vcr", "고객 보고서 검증"),
     "manage_tasks_daily": ("mtd", "일일 작업 알림 처리"),
     "notify_upcoming_workevent": ("nuw", "근태 예정 알림 생성"),
     "notify_worktime_left": ("nwl", "잔여 근무시간 계산"),
