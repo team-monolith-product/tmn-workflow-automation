@@ -16,6 +16,7 @@ This file provides guidance to coding agents when working with code in this repo
 - Some scripts support `--dry-run` flag; this option will be gradually implemented in more scripts for local testing
 
 ## Testing
+- PR을 올린 뒤에 Github Action 이 모두 성공하는 것을 보장하세요.
 - Use pytest for unit testing
 - Test files should be named with `test_` prefix (e.g., `test_notify_worktime_left.py`)
 - Tests can be placed in the root directory or in a `tests/` directory
