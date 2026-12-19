@@ -4,8 +4,8 @@ on:
   pull_request:
     paths:
       - Dockerfile
-      - requirements.txt
-      - constraints.txt
+      - pyproject.toml
+      - uv.lock
       - .dockerignore
       - .github/workflows/docker-build.yaml
 
