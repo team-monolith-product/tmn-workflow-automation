@@ -10,10 +10,12 @@ import traceback
 from collections import Counter
 from collections.abc import Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
+from itertools import batched
 from typing import Annotated, Any
 
 import matplotlib
 from langchain_core.tools import tool
+from slack_sdk.web.async_client import AsyncWebClient
 
 matplotlib.use("Agg")  # GUI 없는 백엔드 사용
 import matplotlib.pyplot as plt
@@ -109,6 +111,7 @@ def setup_korean_font():
 setup_korean_font()
 
 
+@matplotlib.rc_context()
 def _run_code(
     code: str, injected: dict[str, Callable[..., Any]]
 ) -> tuple[str, io.BytesIO | None, str | None]:
@@ -138,8 +141,7 @@ def _run_code(
     try:
         exec(code, exec_globals)
 
-        fig = plt.gcf()
-        if not fig.get_axes():
+        if not plt.get_fignums() or not plt.gcf().get_axes():
             return captured_output.getvalue(), None, None
 
         img_buffer = io.BytesIO()
@@ -171,7 +173,7 @@ def _to_sync(
 
 def get_execute_python_tool(
     thread_ts: str | None = None,
-    slack_client: Any | None = None,
+    slack_client: AsyncWebClient | None = None,
     channel: str | None = None,
     draft_sms: Callable[..., Awaitable[str]] | None = None,
 ):
@@ -189,6 +191,8 @@ def get_execute_python_tool(
     Returns:
         execute_python tool
     """
+
+    can_upload = bool(slack_client and channel and thread_ts)
 
     @tool
     async def execute_python(
@@ -281,8 +285,8 @@ def get_execute_python_tool(
 
             injected["draft_sms"] = draft
 
-        pending_files: list[tuple[str, bytes, str | None]] = []
-        if slack_client and channel and thread_ts:
+        pending_files: list[tuple[str, bytes | io.BytesIO, str]] = []
+        if can_upload:
 
             def upload_file(
                 filename: str, data: bytes | str | None = None, title: str | None = None
@@ -302,7 +306,7 @@ def get_execute_python_tool(
                         f"{filename} 이 {len(data)} bytes 로 상한"
                         f" {FILE_SIZE_LIMIT} bytes 를 넘습니다."
                     )
-                pending_files.append((filename, data, title))
+                pending_files.append((filename, data, title or filename))
                 return f"{filename} 을 첨부 대기열에 넣었습니다."
 
             injected["upload_file"] = upload_file
@@ -341,39 +345,34 @@ def get_execute_python_tool(
                 error_message += f"\n\nSTDOUT:\n{stdout_output}"
             return error_message
 
-        uploaded_message = ""
-        if pending_files:
+        names = ", ".join(filename for filename, _, _ in pending_files)
+        result_message = "✅ 코드 실행 성공"
+        if img_buffer is not None:
+            if can_upload:
+                pending_files.append(("chart.png", img_buffer, "차트 시각화 결과"))
+                result_message += ": 차트를 슬랙에 업로드했습니다."
+            else:
+                result_message += (
+                    ": 차트가 생성되었으나 슬랙 업로드에 필요한 정보가 없습니다."
+                )
+
+        for batch in batched(pending_files, FILES_PER_RUN, strict=False):
             await slack_client.files_upload_v2(
                 channel=channel,
                 thread_ts=thread_ts,
                 file_uploads=[
-                    {"file": data, "filename": filename, "title": title or filename}
-                    for filename, data, title in pending_files
+                    {"filename": name, "file": data, "title": title}
+                    for name, data, title in batch
                 ],
             )
-            names = ", ".join(filename for filename, _, _ in pending_files)
-            uploaded_message = f"\n파일을 슬랙 스레드에 첨부했습니다: {names}"
-
-        if img_buffer is None:
-            result_message = "✅ 코드 실행 성공"
-        elif slack_client and channel and thread_ts:
-            await slack_client.files_upload_v2(
-                channel=channel,
-                thread_ts=thread_ts,
-                file=img_buffer,
-                filename="chart.png",
-                title="차트 시각화 결과",
-            )
-            result_message = "✅ 코드 실행 성공: 차트를 슬랙에 업로드했습니다."
-        else:
-            result_message = "✅ 코드 실행 성공: 차트가 생성되었으나 슬랙 업로드에 필요한 정보가 없습니다."
-        result_message += uploaded_message
+        if names:
+            result_message += f"\n파일을 슬랙 스레드에 첨부했습니다: {names}"
 
         if stdout_output:
             return f"{result_message}\n\nSTDOUT:\n{stdout_output}"
         return result_message
 
-    if slack_client and channel and thread_ts:
+    if can_upload:
         execute_python.description += UPLOAD_FILE_GUIDE
     if draft_sms:
         execute_python.description += DRAFT_SMS_GUIDE
