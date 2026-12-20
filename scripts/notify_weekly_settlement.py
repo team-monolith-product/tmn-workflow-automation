@@ -4,8 +4,8 @@
 정산일은 금요일. 금요일이 공휴일이면 그 주의 직전 영업일에 보낸다. 스케줄러가 평일 10시에 부르고, 오늘이 정산일일 때만 보낸다.
 
 사업별 마지막 감사일은 드라이브 감사 기록 폴더(KAMAKAMA_AUDIT_FOLDER_ID)의
-파일 이름 "YYYY-MM-DD_감사_<사업>" 에서 읽는다. 폴더는 사업 운영 서비스 계정에
-공유되어 있어야 한다.
+파일 이름 "YYYY-MM-DD_감사_<사업>" 에서 읽는다. 폴더는 정산 전용 서비스 계정
+(FINANCE_SHEET_SERVICE_ACCOUNT_JSON)에 공유되어 있어야 한다.
 
 사용:
     python scripts/notify_weekly_settlement.py --dry-run
@@ -25,6 +25,7 @@ from datetime import date, datetime, timedelta, timezone
 from dotenv import load_dotenv
 
 from api.google_drive import list_drive_files
+from api.google_sheets import FINANCE_ACCOUNT
 from service import kamakama
 from service.settlement_calendar import WEEKDAY, weekly_send_day
 
@@ -73,6 +74,7 @@ def fetch_audit_file_names(folder_id: str) -> list[str]:
     """감사 기록 폴더에서 이름에 '감사'가 든 파일 이름"""
     files = list_drive_files(
         f"'{folder_id}' in parents and name contains '감사' and trashed=false",
+        account=FINANCE_ACCOUNT,
         fields="nextPageToken,files(name)",
     )
     return [f["name"] for f in files]
