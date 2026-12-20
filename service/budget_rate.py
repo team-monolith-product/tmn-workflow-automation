@@ -16,7 +16,7 @@ EXCLUDE_RE = re.compile(
     r"간접비|일반관리비|이윤|예비비)"
 )
 # 집행내역 칸이 SUMIF 로 지출내역을 모으는 세부 행만 본다 (소계·합계는 SUM 이라 빠진다)
-SUMIF_RE = re.compile(r"SUMIF\([^,]+,\s*'?[^'!]*'?!?\$?([A-Z])\$?\d+", re.I)
+SUMIF_RE = re.compile(r"SUMIF\([^,]+,\s*'?[^'!]*'?!?\$?([A-Z])\$?\d+", re.IGNORECASE)
 
 
 def _num(value) -> float:
