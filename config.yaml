@@ -233,6 +233,44 @@ scheduled_jobs:
       day_of_week: mon-fri
     business_day_only: true
 
+  # 카마카마봇(정산팀) 정기 알림. 하영님 PC cron 에서 옮겼다.
+  # 매일 부르고 "오늘이 발송일인가" 는 스크립트가 판정한다 (공휴일이면 당겨짐).
+  - name: notify_weekly_settlement
+    module: scripts.notify_weekly_settlement
+    function: main
+    cron:
+      hour: 10
+      minute: 0
+      day_of_week: mon-fri
+    business_day_only: true
+
+  - name: notify_budget_rate
+    module: scripts.notify_budget_rate
+    function: main
+    cron:
+      hour: 10
+      minute: 0
+      day_of_week: mon-fri
+    business_day_only: true
+
+  - name: notify_withholding_tax
+    module: scripts.notify_withholding_tax
+    function: main
+    cron:
+      hour: 10
+      minute: 0
+      day_of_week: mon-fri
+    business_day_only: true
+
+  - name: notify_monthly_close
+    module: scripts.notify_monthly_close
+    function: main
+    cron:
+      hour: 15
+      minute: 0
+      day_of_week: mon-fri
+    business_day_only: true
+
   - name: collect_review_stats
     module: scripts.collect_review_stats
     function: main
