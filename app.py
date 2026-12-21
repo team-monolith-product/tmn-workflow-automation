@@ -17,7 +17,9 @@ from app.hackathon_inquiry import (
     remind_unconfirmed,
     sync_consult_comments,
 )
+from app.kamakama import register_kamakama_handlers
 from app.knowledge import register_knowledge_middleware
+from app.nippu import finish_unfinished, register_nippu_handlers
 from app.ops_mail import register_ops_mail_handlers
 from app.sms import register_sms_handlers
 from app.socket_mode_handler import AsyncImmediateAckSocketModeHandler
@@ -54,6 +56,8 @@ sentry_sdk.init(
 # 앱 초기화
 app = AsyncApp(token=os.environ.get("SLACK_BOT_TOKEN"))
 app_contents = AsyncApp(token=os.environ.get("SLACK_BOT_TOKEN_CONTENTS"))
+app_nippu = AsyncApp(token=os.environ.get("NIPPU_BOT_TOKEN"))
+app_kamakama = AsyncApp(token=os.environ.get("KAMAKAMA_BOT_TOKEN"))
 
 # 이벤트 핸들러 등록
 register_general_handlers(app)
@@ -66,6 +70,8 @@ register_knowledge_middleware(app)
 register_sms_handlers(app, revise=get_draft_revise(app))
 register_ops_mail_handlers(app, revise=get_draft_revise(app))
 register_contents_handlers(app_contents)
+register_nippu_handlers(app_nippu)
+register_kamakama_handlers(app_kamakama)
 
 
 async def main():
@@ -92,6 +98,16 @@ async def main():
             name=func.__name__,
         )
 
+    scheduler.add_job(
+        finish_unfinished,
+        "interval",
+        minutes=1,
+        args=[app_nippu.client],
+        id="nippu_finish_unfinished",
+        name="nippu_finish_unfinished",
+        max_instances=1,
+    )
+
     # Async Socket Mode Handler (즉시 ack로 이벤트 재전송 방지)
     await asyncio.gather(
         AsyncImmediateAckSocketModeHandler(
@@ -99,6 +115,12 @@ async def main():
         ).start_async(),
         AsyncImmediateAckSocketModeHandler(
             app_contents, os.environ["SLACK_APP_TOKEN_CONTENTS"]
+        ).start_async(),
+        AsyncImmediateAckSocketModeHandler(
+            app_nippu, os.environ["NIPPU_APP_TOKEN"]
+        ).start_async(),
+        AsyncImmediateAckSocketModeHandler(
+            app_kamakama, os.environ["KAMAKAMA_APP_TOKEN"]
         ).start_async(),
     )
 

@@ -31,6 +31,7 @@ DEFAULT_ACCOUNT = "GOOGLE_SERVICE_ACCOUNT_JSON"
 # OPERATING 은 사업 운영 시트용 계정이다. 카탈로그에 실리고 봇이 read_sheet 로
 # 읽는 시트가 이 계정에 공유된 것들이다. Drive API 도 이쪽 프로젝트에만 켜져 있다.
 OPERATING_ACCOUNT = "OPERATING_SHEET_SERVICE_ACCOUNT_JSON"
+FINANCE_ACCOUNT = "FINANCE_SHEET_SERVICE_ACCOUNT_JSON"
 
 _clients: dict[str, gspread.Client] = {}
 _client_lock = threading.Lock()

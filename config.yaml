@@ -203,6 +203,42 @@ scheduled_jobs:
       day_of_week: mon-fri
     business_day_only: true
 
+  - name: notify_weekly_settlement
+    module: scripts.notify_weekly_settlement
+    function: main
+    cron:
+      hour: "10-18"
+      minute: 0
+      day_of_week: mon-fri
+    business_day_only: true
+
+  - name: notify_budget_rate
+    module: scripts.notify_budget_rate
+    function: main
+    cron:
+      hour: "10-18"
+      minute: 0
+      day_of_week: mon-fri
+    business_day_only: true
+
+  - name: notify_withholding_tax
+    module: scripts.notify_withholding_tax
+    function: main
+    cron:
+      hour: "10-18"
+      minute: 0
+      day_of_week: mon-fri
+    business_day_only: true
+
+  - name: notify_monthly_close
+    module: scripts.notify_monthly_close
+    function: main
+    cron:
+      hour: "15-18"
+      minute: 0
+      day_of_week: mon-fri
+    business_day_only: true
+
   - name: post_scrum_intro
     module: scripts.post_scrum_intro
     function: main
