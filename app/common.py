@@ -763,8 +763,7 @@ async def answer(
         else:
             user_real_name = "Bot"
         threads.append(
-            f"{user_real_name}:\n{message['text']}"
-            f"{attachments_note(message)}"
+            f"{user_real_name}:\n{message['text']}" f"{attachments_note(message)}"
         )
 
     # 최종 질의한 사용자 정보
