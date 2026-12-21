@@ -29,6 +29,7 @@ USERS = {
         _user("U5", "퇴사자", deleted=True),
         _user("UBOT", "어떤 봇", is_bot=True),
         _user("USLACKBOT", "Slackbot"),
+        _user("U02J4QXLYDT", "숨길사람"),
     ]
 }
 
@@ -140,6 +141,27 @@ async def test_메시지를_못_찾으면_에러(users):
 
     with pytest.raises(ValueError):
         await tool.ainvoke({})
+
+
+async def test_숨길_사용자는_어느_명단에도_나오지_않는다(users):
+    client = _client_with(
+        {
+            "ts": "1700000000.000100",
+            "reactions": [{"name": "one", "count": 2, "users": ["U1", "U02J4QXLYDT"]}],
+        },
+        channel_members=["U1", "U2", "U02J4QXLYDT"],
+    )
+    reactions = await get_message_reactions_tool(
+        client, "C01", "1700000000.000100"
+    ).ainvoke({})
+    members = await get_list_members_tool(AsyncMock()).ainvoke({})
+
+    assert ":one: 1명: 가나다" in reactions
+    assert "누른 사람 1명" in reactions
+    assert reactions.endswith("안 누른 사람 1명 (봇·비활성 계정 제외): 라마바")
+    assert "숨길사람" not in reactions + members
+    assert "U02J4QXLYDT" not in reactions + members
+    assert members.startswith("정식 구성원 3명")
 
 
 def test_링크가_아니면_에러():

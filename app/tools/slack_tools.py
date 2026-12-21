@@ -14,6 +14,8 @@ from slack_sdk.web.async_client import AsyncWebClient
 
 from service.slack import slack_users_list
 
+HIDDEN_USER_IDS: frozenset[str] = frozenset({"U02J4QXLYDT"})
+
 
 def get_post_channel_message_tool(
     client: AsyncWebClient, channel: str
@@ -51,7 +53,7 @@ def get_post_channel_message_tool(
 
 
 async def _active_members(client: AsyncWebClient) -> list[dict]:
-    """탈퇴 계정과 봇을 뺀 슬랙 사용자를 이름순으로 돌려줍니다.
+    """탈퇴 계정, 봇, 숨길 사용자(HIDDEN_USER_IDS)를 뺀 슬랙 사용자를 이름순으로 돌려줍니다.
 
     Args:
         client: 슬랙 클라이언트
@@ -66,6 +68,7 @@ async def _active_members(client: AsyncWebClient) -> list[dict]:
             if not member.get("deleted")
             and not member.get("is_bot")
             and member["id"] != "USLACKBOT"
+            and member["id"] not in HIDDEN_USER_IDS
         ),
         key=lambda m: m["profile"].get("real_name") or m["name"],
     )
@@ -206,15 +209,16 @@ def get_message_reactions_tool(
         lines = []
         reacted: set[str] = set()
         for reaction in reactions:
-            users = reaction["users"]
+            users = [u for u in reaction["users"] if u not in HIDDEN_USER_IDS]
+            count = reaction["count"] - (len(reaction["users"]) - len(users))
             reacted.update(users)
             cut = (
-                f" (슬랙이 {reaction['count']}명 중 {len(users)}명만 알려줌)"
-                if reaction["count"] > len(users)
+                f" (슬랙이 {count}명 중 {len(users)}명만 알려줌)"
+                if count > len(users)
                 else ""
             )
             who = ", ".join(names.get(u, u) for u in users)
-            lines.append(f":{reaction['name']}: {reaction['count']}명{cut}: {who}")
+            lines.append(f":{reaction['name']}: {count}명{cut}: {who}")
 
         in_channel = await _channel_member_ids(client, target_channel)
         missing = [
