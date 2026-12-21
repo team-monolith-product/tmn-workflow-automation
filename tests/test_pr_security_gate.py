@@ -357,7 +357,8 @@ def test_only_verified_renovate_changes_are_exempt(prompt, case, monkeypatch):
     monkeypatch.setattr(
         pr_human_prompt,
         "git_messages",
-        lambda *args: [(pr.head.sha, "Update dependency")] * pr.commits,
+        lambda *args: [(pr.head.sha, "dev@example.com", "Update dependency")]
+        * pr.commits,
     )
     assert pr_security.prepare_review(REPO, 5, 9)
     assert prompt.checks[1].conclusion == "failure"
@@ -514,8 +515,10 @@ def test_missing_prompts_are_reported_together_before_requesting_review(prompt):
 
 def test_all_commits_beyond_the_pr_api_limit_are_checked(prompt, monkeypatch):
     pr = prompt.pr
-    messages = [(f"{i:07x}" + "0" * 33, "No prompt") for i in range(7000)]
-    messages.append((HEAD, "Missing as well"))
+    messages = [
+        (f"{i:07x}" + "0" * 33, "dev@example.com", "No prompt") for i in range(7000)
+    ]
+    messages.append((HEAD, "dev@example.com", "Missing as well"))
     pr.commits = len(messages)
     monkeypatch.setattr(pr_human_prompt, "git_messages", lambda *args: messages)
     assert pr_security.prepare_review(REPO, 5, 9)
@@ -523,7 +526,7 @@ def test_all_commits_beyond_the_pr_api_limit_are_checked(prompt, monkeypatch):
     output = prompt.checks[1].output
     assert len(output.summary.encode()) < 65536
     assert output.summary.splitlines()[0] == "대상 커밋: " + ", ".join(
-        sha[:7] for sha, _ in messages[:-1]
+        sha[:7] for sha, _, _ in messages[:-1]
     )
     assert output.text == f"대상 커밋 (계속): {HEAD[:7]}"
 
