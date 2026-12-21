@@ -34,7 +34,11 @@ from .tools.data_tools import (
 )
 from .tools.notion_page_tools import get_notion_page_tools
 from .tools.slack_place import SlackPlace
-from .tools.slack_tools import get_post_channel_message_tool
+from .tools.slack_tools import (
+    get_list_members_tool,
+    get_message_reactions_tool,
+    get_post_channel_message_tool,
+)
 from service.config import load_config, Squad
 from service.slack_task_list import find_channel_task_list
 
@@ -206,7 +210,11 @@ async def build_thread_tools(
         + get_ops_mail_tools(client, channel, thread_ts)
         + get_scheduled_task_tools(channel, thread_ts, user_id)
         + get_hackathon_tools(client, channel, thread_ts, user_id)
-        + [get_post_channel_message_tool(client, channel)]
+        + [
+            get_post_channel_message_tool(client, channel),
+            get_list_members_tool(client),
+            get_message_reactions_tool(client, channel, thread_ts),
+        ]
         # 데이터 봇·MCP 와 같은 데이터 분석 도구. 사용 지침은 ROBOT_INSTRUCTIONS 에 있다.
         # 수백 행짜리 집계는 표를 컨텍스트에 실어 눈으로 세면 틀린다. 코드로 센다.
         + get_execution_tools(
