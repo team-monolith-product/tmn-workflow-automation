@@ -91,6 +91,28 @@ def _parse_message_link(link: str) -> tuple[str, str]:
     return match.group(1), f"{match.group(2)}.{match.group(3)}"
 
 
+async def _channel_member_ids(client: AsyncWebClient, channel: str) -> set[str]:
+    """채널에 들어가 있는 사용자 ID를 모두 모읍니다.
+
+    Args:
+        client: 슬랙 클라이언트
+        channel: 채널 ID
+
+    Returns:
+        set[str]: 채널 멤버 ID. 봇과 비활성 계정도 들어 있습니다
+    """
+    ids: set[str] = set()
+    cursor = None
+    while True:
+        response = await client.conversations_members(
+            channel=channel, limit=1000, cursor=cursor
+        )
+        ids.update(response["members"])
+        cursor = (response.get("response_metadata") or {}).get("next_cursor")
+        if not cursor:
+            return ids
+
+
 def get_list_members_tool(client: AsyncWebClient) -> StructuredTool:
     """팀모노리스 슬랙 구성원 목록을 돌려주는 도구를 만듭니다.
 
@@ -142,7 +164,7 @@ def get_list_members_tool(client: AsyncWebClient) -> StructuredTool:
 def get_message_reactions_tool(
     client: AsyncWebClient, channel: str, thread_ts: str
 ) -> StructuredTool:
-    """메시지에 누가 어떤 이모지를 눌렀는지, 누가 안 눌렀는지 보는 도구를 만듭니다.
+    """메시지에 누가 어떤 이모지를 눌렀는지, 채널 멤버 중 누가 안 눌렀는지 보는 도구를 만듭니다.
 
     Args:
         client: 슬랙 클라이언트
@@ -157,7 +179,7 @@ def get_message_reactions_tool(
     async def get_message_reactions(message_link: str | None = None) -> str:
         """
         슬랙 메시지에 달린 이모지(리액션)를 이모지별로 누가 눌렀는지 보여주고,
-        정식 구성원 중 아무 이모지도 안 누른 사람 명단도 함께 줍니다.
+        그 메시지가 있는 채널의 멤버 중 아무 이모지도 안 누른 사람 명단도 함께 줍니다.
         "투표 안 한 사람", "이모지 누가 눌렀어", "몇 명 확인했어" 같은 질문에 씁니다.
         명단 대조는 이 도구가 이미 해 두었으니 결과를 그대로 옮깁니다.
 
@@ -165,7 +187,7 @@ def get_message_reactions_tool(
             message_link: 볼 메시지의 슬랙 링크. 비우면 지금 스레드의 원글을 봅니다
 
         Returns:
-            이모지별 누른 사람과 안 누른 정식 구성원 명단
+            이모지별 누른 사람과 안 누른 채널 멤버 명단
         """
         target_channel, ts = (
             _parse_message_link(message_link) if message_link else (channel, thread_ts)
@@ -194,16 +216,17 @@ def get_message_reactions_tool(
             who = ", ".join(names.get(u, u) for u in users)
             lines.append(f":{reaction['name']}: {reaction['count']}명{cut}: {who}")
 
+        in_channel = await _channel_member_ids(client, target_channel)
         missing = [
             _name(m)
             for m in members
-            if not m.get("is_restricted") and m["id"] not in reacted
+            if m["id"] in in_channel and m["id"] not in reacted
         ]
         body = "\n".join(lines) if lines else "이모지가 없습니다."
         return (
             f"{body}\n\n"
             f"이모지를 하나라도 누른 사람 {len(reacted)}명\n"
-            f"정식 구성원 중 안 누른 사람 {len(missing)}명 (봇·게스트·비활성 제외): "
+            f"채널 멤버 중 안 누른 사람 {len(missing)}명 (봇·비활성 계정 제외): "
             + ", ".join(missing)
         )
 

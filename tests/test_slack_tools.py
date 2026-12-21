@@ -58,9 +58,12 @@ async def test_게스트를_넣으면_표시가_붙는다(users):
     assert "게스트손님 |  |  | u4@example.com | 게스트" in result
 
 
-def _client_with(message: dict) -> AsyncMock:
+def _client_with(message: dict, channel_members: list[str] | None = None) -> AsyncMock:
     client = AsyncMock()
     client.conversations_replies.return_value = {"messages": [message]}
+    client.conversations_members.return_value = {
+        "members": channel_members or ["U1", "U2", "U3", "U4", "U5", "UBOT"]
+    }
     return client
 
 
@@ -83,8 +86,35 @@ async def test_링크가_없으면_스레드_원글에서_안_누른_사람을_�
     )
     assert ":one: 1명: 가나다" in result
     assert ":two: 2명: 가나다, 게스트손님" in result
-    assert "정식 구성원 중 안 누른 사람 2명" in result
+    assert "채널 멤버 중 안 누른 사람 2명" in result
     assert result.endswith("라마바, 사아자")
+
+
+async def test_채널에_없는_사람은_안_누른_명단에_넣지_않는다(users):
+    client = _client_with(
+        {"ts": "1700000000.000100", "reactions": []}, channel_members=["U1", "U4"]
+    )
+    tool = get_message_reactions_tool(client, "C01", "1700000000.000100")
+
+    result = await tool.ainvoke({})
+
+    client.conversations_members.assert_awaited_once_with(
+        channel="C01", limit=1000, cursor=None
+    )
+    assert result.endswith("안 누른 사람 2명 (봇·비활성 계정 제외): 가나다, 게스트손님")
+
+
+async def test_채널_멤버는_모든_페이지를_모은다(users):
+    client = _client_with({"ts": "1700000000.000100", "reactions": []})
+    client.conversations_members.side_effect = [
+        {"members": ["U1"], "response_metadata": {"next_cursor": "next"}},
+        {"members": ["U2"], "response_metadata": {"next_cursor": ""}},
+    ]
+    tool = get_message_reactions_tool(client, "C01", "1700000000.000100")
+
+    result = await tool.ainvoke({})
+
+    assert result.endswith("2명 (봇·비활성 계정 제외): 가나다, 라마바")
 
 
 async def test_링크를_주면_그_메시지를_보고_잘린_목록은_밝힌다(users):
