@@ -19,6 +19,11 @@ from app.general import (
 from app.knowledge import register_knowledge_middleware
 from app.contents import register_contents_handlers
 from app.data_bot import register_data_handlers
+from app.hackathon_inquiry import (
+    poll_new_inquiries,
+    remind_unconfirmed,
+    sync_consult_comments,
+)
 from app.justin import register_justin_handlers
 from app.ops_mail import register_ops_mail_handlers
 from app.scheduled_task import run_due_tasks
@@ -90,6 +95,33 @@ async def main():
         args=[get_thread_agent(app), app.client],
         id="run_scheduled_tasks",
         name="run_scheduled_tasks",
+    )
+
+    # 해커톤 문의 접수·독촉. 폼 글을 대표 봇 자신이 올려 이벤트로 받을 수 없으므로
+    # 채널을 주기적으로 읽는다(app/hackathon_inquiry.py).
+    scheduler.add_job(
+        poll_new_inquiries,
+        "interval",
+        minutes=1,
+        args=[app.client],
+        id="poll_hackathon_inquiries",
+        name="poll_hackathon_inquiries",
+    )
+    scheduler.add_job(
+        remind_unconfirmed,
+        "interval",
+        minutes=10,
+        args=[app.client],
+        id="remind_hackathon_inquiries",
+        name="remind_hackathon_inquiries",
+    )
+    scheduler.add_job(
+        sync_consult_comments,
+        "interval",
+        minutes=2,
+        args=[app.client],
+        id="sync_hackathon_consults",
+        name="sync_hackathon_consults",
     )
 
     # Async Socket Mode Handler (즉시 ack로 이벤트 재전송 방지)
