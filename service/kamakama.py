@@ -14,7 +14,13 @@ def admin_user_id() -> str:
 
 def business_channels() -> dict[str, str]:
     raw = os.environ["KAMAKAMA_CHANNELS"]
-    return dict(pair.split("=", 1) for pair in raw.split(",") if pair.strip())
+    channels = {}
+    for pair in raw.split(","):
+        if not pair.strip():
+            continue
+        name, channel = pair.split("=", 1)
+        channels[name.strip()] = channel.strip()
+    return channels
 
 
 def budget_sheets() -> list[dict]:

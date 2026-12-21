@@ -9,6 +9,7 @@ from datetime import date, datetime, timedelta, timezone
 from dotenv import load_dotenv
 
 from service import kamakama
+from service.scheduled_notice import send_once
 from service.settlement_calendar import withholding_due_date
 
 load_dotenv()
@@ -38,7 +39,13 @@ def main(dry_run: bool = False, today: date | None = None):
     if dry_run:
         print(f"[dry-run] 담당자 DM\n{text}")
         return
-    kamakama.get_client().chat_postMessage(channel=kamakama.admin_user_id(), text=text)
+    send_once(
+        "withholding_tax",
+        f"{today:%Y-%m}",
+        lambda: kamakama.get_client().chat_postMessage(
+            channel=kamakama.admin_user_id(), text=text
+        ),
+    )
 
 
 if __name__ == "__main__":

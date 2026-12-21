@@ -8,14 +8,20 @@ EXCLUDE_RE = re.compile(
     r"간접비|일반관리비|이윤|예비비)"
 )
 SUMIF_RE = re.compile(r"SUMIF\([^,]+,\s*'?[^'!]*'?!?\$?([A-Z])\$?\d+", re.IGNORECASE)
+AMOUNT_RE = re.compile(r"-?\d+(\.\d+)?")
 
 
 def _num(value) -> float:
-    text = str(value or "").replace(",", "").replace("₩", "").strip()
-    try:
-        return float(text)
-    except ValueError:
+    text = re.sub(r"\s+", "", str(value)).replace(",", "").replace("₩", "")
+    text = text.removesuffix("원")
+    if text in ("", "-"):
         return 0.0
+    negative = text.startswith("(") and text.endswith(")")
+    if negative:
+        text = text[1:-1]
+    if not AMOUNT_RE.fullmatch(text):
+        raise ValueError(f"금액으로 읽을 수 없는 값: {value!r}")
+    return -float(text) if negative else float(text)
 
 
 def _cell(rows: list[list], row: int, col: int) -> str:
@@ -28,25 +34,27 @@ def _space(text) -> str:
     return re.sub(r"\s+", " ", str(text))
 
 
+def _header(text) -> str:
+    return re.sub(r"\s+", "", str(text))
+
+
 def analyze_budget(values: list[list], formulas: list[list]) -> list[dict]:
     header_row = next(
-        i
-        for i, row in enumerate(values)
-        if any(str(x).strip() == "집행내역" for x in row)
+        i for i, row in enumerate(values) if any(_header(x) == "집행내역" for x in row)
     )
-    head = [_space(x) for x in values[header_row]]
+    head = [_header(x) for x in values[header_row]]
     col_exec = head.index("집행내역")
-    col_plan = next((i for i, h in enumerate(head) if "집행 예정" in h), None)
+    col_plan = next((i for i, h in enumerate(head) if "집행예정" in h), None)
     col_budget = next(
         (i for i, h in enumerate(head) if "최종" in h and "예산" in h), None
     )
     if col_budget is None:
         col_budget = next((i for i, h in enumerate(head) if "팀모노" in h), None)
     if col_budget is None:
-        col_budget = next((i for i, h in enumerate(head) if h.strip() == "예산"), None)
+        col_budget = next((i for i, h in enumerate(head) if h == "예산"), None)
     if col_budget is None:
         col_budget = next(
-            i for i, x in enumerate(values[header_row + 1]) if str(x).strip() == "합계"
+            i for i, x in enumerate(values[header_row + 1]) if _header(x) == "합계"
         )
 
     items = []

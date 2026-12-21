@@ -17,8 +17,12 @@ def weekly_send_day(today: date) -> date | None:
 def is_first_settlement_day_of_month(today: date) -> bool:
     if weekly_send_day(today) != today:
         return False
-    previous = weekly_send_day(today - timedelta(days=7))
-    return previous is None or previous.month != today.month
+    week = today - timedelta(days=7)
+    previous = weekly_send_day(week)
+    while previous is None:
+        week -= timedelta(days=7)
+        previous = weekly_send_day(week)
+    return (previous.year, previous.month) != (today.year, today.month)
 
 
 def withholding_due_date(year: int, month: int) -> date:

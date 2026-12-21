@@ -9,6 +9,7 @@ from datetime import date, datetime, timedelta, timezone
 from dotenv import load_dotenv
 
 from service import kamakama
+from service.scheduled_notice import send_once
 from service.settlement_calendar import (
     WEEKDAY,
     last_business_day,
@@ -28,7 +29,7 @@ MESSAGE = """<!channel> :calendar: *{m}월 강사비·단기인력비 마감 안
 • 증빙(계약서·출결/활동확인·통장사본·신분증)을 사업 증빙 폴더(투입구)에 업로드
 
 {d}까지 접수된 건 기준으로 지급계산서 작성·원천세 신고·이체가 진행되며, 이후 제출분은 다음 달로 넘어갑니다.
-누락·특이사항은 이 스레드나 하영님 DM으로 알려주세요."""
+누락·특이사항은 이 스레드나 정산 담당자 DM으로 알려주세요."""
 
 
 def build_message(year: int, month: int) -> str:
@@ -50,7 +51,13 @@ def main(dry_run: bool = False, today: date | None = None):
     if dry_run:
         print(f"[dry-run] 채널 {kamakama.close_channel()}\n{text}")
         return
-    kamakama.get_client().chat_postMessage(channel=kamakama.close_channel(), text=text)
+    send_once(
+        "monthly_close",
+        f"{today:%Y-%m}",
+        lambda: kamakama.get_client().chat_postMessage(
+            channel=kamakama.close_channel(), text=text
+        ),
+    )
 
 
 if __name__ == "__main__":

@@ -207,7 +207,7 @@ scheduled_jobs:
     module: scripts.notify_weekly_settlement
     function: main
     cron:
-      hour: 10
+      hour: "10-18"
       minute: 0
       day_of_week: mon-fri
     business_day_only: true
@@ -216,7 +216,7 @@ scheduled_jobs:
     module: scripts.notify_budget_rate
     function: main
     cron:
-      hour: 10
+      hour: "10-18"
       minute: 0
       day_of_week: mon-fri
     business_day_only: true
@@ -225,7 +225,7 @@ scheduled_jobs:
     module: scripts.notify_withholding_tax
     function: main
     cron:
-      hour: 10
+      hour: "10-18"
       minute: 0
       day_of_week: mon-fri
     business_day_only: true
@@ -234,7 +234,7 @@ scheduled_jobs:
     module: scripts.notify_monthly_close
     function: main
     cron:
-      hour: 15
+      hour: "15-18"
       minute: 0
       day_of_week: mon-fri
     business_day_only: true

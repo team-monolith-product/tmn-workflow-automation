@@ -5,12 +5,14 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 import argparse
 from datetime import date, datetime, timedelta, timezone
+from functools import partial
 
 from dotenv import load_dotenv
 
 from api.google_sheets import FINANCE_ACCOUNT, get_spreadsheet_values_batch
 from service import kamakama
 from service.budget_rate import analyze_budget, build_budget_message
+from service.scheduled_notice import send_once
 from service.settlement_calendar import is_first_settlement_day_of_month
 
 load_dotenv()
@@ -20,7 +22,7 @@ KST = timezone(timedelta(hours=9))
 
 def read_budget_tab(spreadsheet_id: str, tab: str) -> tuple[list[list], list[list]]:
     escaped = tab.replace("'", "''")
-    ranges = [f"'{escaped}'!A1:Z80"]
+    ranges = [f"'{escaped}'!A:Z"]
     values = get_spreadsheet_values_batch(
         spreadsheet_id, ranges, account=FINANCE_ACCOUNT
     )["valueRanges"][0].get("values", [])
@@ -42,22 +44,41 @@ def main(
         return
 
     channels = kamakama.business_channels()
-    client = None if dry_run else kamakama.get_client()
+    failures: list[tuple[str, Exception]] = []
     for sheet in kamakama.budget_sheets():
-        name, spreadsheet_id, tab = sheet["name"], sheet["id"], sheet["tab"]
+        name = sheet["name"]
         if only and only != name:
             continue
-        values, formulas = read_budget_tab(spreadsheet_id, tab)
-        items = analyze_budget(values, formulas)
-        text = build_budget_message(name, spreadsheet_id, items, today)
-        channel = channels.get(name)
-        print(f"[{name}] 판정 {len(items)}항목 → 채널 {channel or '미등록(발송 생략)'}")
-        if text is None or channel is None:
-            continue
-        if dry_run:
-            print(f"[dry-run]\n{text}")
-            continue
-        client.chat_postMessage(channel=channel, text=text)
+        notify = partial(notify_business, sheet, channels.get(name), today, dry_run)
+        try:
+            if dry_run:
+                notify()
+            else:
+                send_once("budget_rate", f"{today:%Y-%m}:{name}", notify)
+        except Exception as error:
+            print(f"[{name}] 실패: {error!r}")
+            failures.append((name, error))
+    if failures:
+        summary = ", ".join(f"{name}: {error!r}" for name, error in failures)
+        raise RuntimeError(
+            f"예산 집행률 알림 {len(failures)}개 사업 실패 — {summary}"
+        ) from failures[0][1]
+
+
+def notify_business(
+    sheet: dict, channel: str | None, today: date, dry_run: bool
+) -> None:
+    name, spreadsheet_id, tab = sheet["name"], sheet["id"], sheet["tab"]
+    values, formulas = read_budget_tab(spreadsheet_id, tab)
+    items = analyze_budget(values, formulas)
+    text = build_budget_message(name, spreadsheet_id, items, today)
+    print(f"[{name}] 판정 {len(items)}항목 → 채널 {channel or '미등록(발송 생략)'}")
+    if text is None or channel is None:
+        return
+    if dry_run:
+        print(f"[dry-run]\n{text}")
+        return
+    kamakama.get_client().chat_postMessage(channel=channel, text=text)
 
 
 if __name__ == "__main__":

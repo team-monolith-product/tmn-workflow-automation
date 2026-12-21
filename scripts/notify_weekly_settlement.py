@@ -13,6 +13,7 @@ from dotenv import load_dotenv
 from api.google_drive import list_drive_files
 from api.google_sheets import FINANCE_ACCOUNT
 from service import kamakama
+from service.scheduled_notice import send_once
 from service.settlement_calendar import WEEKDAY, weekly_send_day
 
 load_dotenv()
@@ -49,7 +50,7 @@ def last_audits(file_names: list[str]) -> dict[str, date]:
 
 def fetch_audit_file_names(folder_id: str) -> list[str]:
     files = list_drive_files(
-        f"'{folder_id}' in parents and name contains '감사' and trashed=false",
+        f"'{folder_id}' in parents and trashed=false",
         account=FINANCE_ACCOUNT,
         fields="nextPageToken,files(name)",
     )
@@ -94,7 +95,14 @@ def main(dry_run: bool = False, today: date | None = None):
     if dry_run:
         print(f"[dry-run] 담당자 DM\n{text}")
         return
-    kamakama.get_client().chat_postMessage(channel=kamakama.admin_user_id(), text=text)
+    year, week, _ = today.isocalendar()
+    send_once(
+        "weekly_settlement",
+        f"{year}-W{week:02d}",
+        lambda: kamakama.get_client().chat_postMessage(
+            channel=kamakama.admin_user_id(), text=text
+        ),
+    )
 
 
 if __name__ == "__main__":
