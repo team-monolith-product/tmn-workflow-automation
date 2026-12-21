@@ -1,6 +1,5 @@
 """에이전트 답변을 슬랙 블록에 담는 경로 테스트"""
 
-import unicodedata
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -157,7 +156,11 @@ class TestAnswer:
 
 
 def _file(name: str) -> dict:
-    return {"name": name, "url_private_download": f"https://files.slack.com/{name}"}
+    return {
+        "id": f"F-{name}",
+        "name": name,
+        "url_private_download": f"https://files.slack.com/{name}",
+    }
 
 
 class TestThreadFiles:
@@ -267,10 +270,3 @@ class TestThreadFiles:
         )
 
         assert "링크.pdf" not in content
-
-
-async def test_대화에_보여주는_파일_이름은_완성형이다():
-    """맥에서 올린 NFD 이름을 그대로 보여주면 에이전트가 이름을 옮겨 쓰다 어긋난다"""
-    nfd = unicodedata.normalize("NFD", "가이드.pdf")
-
-    assert common._files_note({"files": [_file(nfd)]}) == "\n[첨부 파일: 가이드.pdf]"

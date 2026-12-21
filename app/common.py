@@ -5,7 +5,6 @@
 import asyncio
 import os
 import re
-import unicodedata
 from collections.abc import Awaitable, Callable
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -24,7 +23,8 @@ from langchain_community.tools import TavilySearchResults
 from slack_sdk.web.async_client import AsyncWebClient
 from md2notionpage.core import parse_md
 
-from service.slack import is_slack_hosted_file, slack_users_list
+from service.slack import slack_users_list
+from service.slack_attachments import attachments_note
 from service.llm import DEFAULT_MODEL, RESPONSES_OUTPUT_VERSION, extract_text
 from service.notion_transport import build_client as build_notion_http_client
 from service.notion_markdown import page_to_markdown
@@ -683,30 +683,6 @@ def get_create_notion_follow_up_task_tool(data_source_id: str):
 ThreadAgent = Callable[[str, str, str, str], Awaitable[None]]
 
 
-def _files_note(message: dict) -> str:
-    """메시지에 올라온 파일 이름을 대화 기록 끝에 붙일 한 줄로 만듭니다.
-
-    슬랙 메시지의 text 에는 파일이 없어서, 이 줄이 없으면 에이전트가 "이 파일"
-    이 어느 파일인지 모릅니다. 메일에 붙일 수 없는 파일(지운 파일·외부 파일)은
-    보여주면 에이전트가 골랐다가 "없는 파일" 이 되므로 뺍니다.
-
-    Args:
-        message: conversations_replies 의 메시지
-
-    Returns:
-        str: "\\n[첨부 파일: a.pdf, b.png]". 파일이 없으면 빈 문자열
-    """
-    # 맥에서 올린 한글 이름은 NFD 로 온다. 에이전트가 쓰는 완성형(NFC)으로 보여준다.
-    names = [
-        unicodedata.normalize("NFC", file["name"])
-        for file in message.get("files", [])
-        if is_slack_hosted_file(file)
-    ]
-    if not names:
-        return ""
-    return f"\n[첨부 파일: {', '.join(names)}]"
-
-
 async def answer(
     thread_ts: str,
     channel: str,
@@ -786,7 +762,10 @@ async def answer(
             user_real_name = user_profile.get("real_name", "Unknown")
         else:
             user_real_name = "Bot"
-        threads.append(f"{user_real_name}:\n{message['text']}{_files_note(message)}")
+        threads.append(
+            f"{user_real_name}:\n{message['text']}"
+            f"{attachments_note(message)}"
+        )
 
     # 최종 질의한 사용자 정보
     slack_user_id = user
@@ -797,7 +776,7 @@ async def answer(
     # 다른 사람이 먼저 글을 올렸으면 마지막 메시지가 질문이 아니므로 붙이지 않는다.
     last = result["messages"][-1]
     asked = asked_in_thread and last.get("user") == user
-    asked_files = _files_note(last) if asked else ""
+    asked_files = attachments_note(last) if asked else ""
 
     threads_joined = "\n\n".join(threads)
     messages.append(
