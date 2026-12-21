@@ -197,7 +197,7 @@ def release_branch(source, helm, branch, claims, build):
 
 
 def commit_files(
-    repo, branch: str, head: str, files: dict[str, str], message: str
+    repo, branch: str, head: str, files: dict[str, str], message: str, *, body: str = ""
 ) -> str:
     if not files:
         return "already-processed"
@@ -212,6 +212,8 @@ def commit_files(
             ]
         },
     }
+    if body:
+        args["message"]["body"] = body
     try:
         _, data = repo.requester.graphql_query(COMMIT, {"input": args})
     except GithubException as error:

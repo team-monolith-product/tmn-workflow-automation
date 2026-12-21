@@ -34,7 +34,7 @@ from app.pr_security import run_worker
 from app.revenue.web import router as revenue_router
 from app.slack_task_mcp import build_mcp as build_operations_task_mcp
 from app.slack_task_mcp import build_mcp_app as build_operations_task_mcp_app
-from scripts.github_admin.sync_pr_checks import run_sync
+from scripts.github_admin import sync_agents, sync_pr_checks
 from service.github import get_github_client
 
 load_dotenv()
@@ -103,7 +103,8 @@ async def lifespan(_app: FastAPI):
         operations_task_mcp.session_manager.run(),
     ):
         workers = [asyncio.create_task(run_worker()) for _ in range(4)]
-        workers.append(asyncio.create_task(run_sync()))
+        workers.append(asyncio.create_task(sync_pr_checks.run_sync()))
+        workers.append(asyncio.create_task(sync_agents.run_sync()))
         try:
             yield
         finally:
