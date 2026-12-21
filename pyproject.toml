@@ -28,6 +28,7 @@ dependencies = [
     "notion-client==2.7.0",
     "notion-to-md-py",
     "pandas",
+    "openpyxl",
     "pillow",
     "psycopg[binary]",
     "pydantic",

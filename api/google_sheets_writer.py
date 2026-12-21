@@ -35,3 +35,20 @@ def post_values_batch_update(spreadsheet_id: str, data: list[dict]) -> dict:
         .open_by_key(spreadsheet_id)
         .values_batch_update({"valueInputOption": "USER_ENTERED", "data": data})
     )
+
+
+def get_data_validation(spreadsheet_id: str, range_name: str) -> dict:
+    return (
+        _get_client()
+        .open_by_key(spreadsheet_id)
+        .fetch_sheet_metadata(
+            params={
+                "ranges": range_name,
+                "fields": "sheets.data.rowData.values.dataValidation",
+            }
+        )
+    )
+
+
+def get_values_batch(spreadsheet_id: str, ranges: list[str]) -> dict:
+    return _get_client().open_by_key(spreadsheet_id).values_batch_get(ranges)

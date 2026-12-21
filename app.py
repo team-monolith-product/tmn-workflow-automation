@@ -17,6 +17,7 @@ from app.hackathon_inquiry import (
     remind_unconfirmed,
     sync_consult_comments,
 )
+from app.kamakama import register_kamakama_handlers
 from app.knowledge import register_knowledge_middleware
 from app.nippu import finish_unfinished, register_nippu_handlers
 from app.ops_mail import register_ops_mail_handlers
@@ -56,6 +57,7 @@ sentry_sdk.init(
 app = AsyncApp(token=os.environ.get("SLACK_BOT_TOKEN"))
 app_contents = AsyncApp(token=os.environ.get("SLACK_BOT_TOKEN_CONTENTS"))
 app_nippu = AsyncApp(token=os.environ.get("NIPPU_BOT_TOKEN"))
+app_kamakama = AsyncApp(token=os.environ.get("KAMAKAMA_BOT_TOKEN"))
 
 # 이벤트 핸들러 등록
 register_general_handlers(app)
@@ -69,6 +71,7 @@ register_sms_handlers(app, revise=get_draft_revise(app))
 register_ops_mail_handlers(app, revise=get_draft_revise(app))
 register_contents_handlers(app_contents)
 register_nippu_handlers(app_nippu)
+register_kamakama_handlers(app_kamakama)
 
 
 async def main():
@@ -115,6 +118,9 @@ async def main():
         ).start_async(),
         AsyncImmediateAckSocketModeHandler(
             app_nippu, os.environ["NIPPU_APP_TOKEN"]
+        ).start_async(),
+        AsyncImmediateAckSocketModeHandler(
+            app_kamakama, os.environ["KAMAKAMA_APP_TOKEN"]
         ).start_async(),
     )
 
