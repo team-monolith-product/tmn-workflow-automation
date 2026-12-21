@@ -10,6 +10,10 @@ PROMPT = re.compile(r"^Human Prompt:\s*\S", re.MULTILINE)
 PR_COMMIT_LIMIT = 250
 MESSAGE_LIMIT = 65536
 SUMMARY_COMMIT_LIMIT = 7000
+GITHUB_ACTIONS_EMAILS = {
+    "41898282+github-actions[bot]@users.noreply.github.com",
+    "github-actions[bot]@users.noreply.github.com",
+}
 FORMAT = """커밋 본문에 해당 작업을 유발한 인간의 프롬프트 원문을 기록해야 합니다.
 
 규격:
@@ -28,7 +32,9 @@ Human Prompt: 모든 ai 파일이 중앙을 기준점으로 삼도록 통일해�
 ```"""
 
 
-def git_messages(repository: str, pr: PullRequest, token: str) -> list[tuple[str, str]]:
+def git_messages(
+    repository: str, pr: PullRequest, token: str
+) -> list[tuple[str, str, str]]:
     from app.github_deploy import git_environment
 
     with tempfile.TemporaryDirectory() as directory:
@@ -54,14 +60,14 @@ def git_messages(repository: str, pr: PullRequest, token: str) -> list[tuple[str
             "log",
             "--reverse",
             "-z",
-            "--format=%H %B",
+            "--format=%H%x0a%ce%x0a%B",
             f"{pr.base.sha}..{pr.head.sha}",
         )
         messages = []
         for record in log.decode("utf-8", errors="replace").split("\x00"):
             if record:
-                sha, _, message = record.partition(" ")
-                messages.append((sha, message))
+                sha, email, message = record.split("\n", 2)
+                messages.append((sha, email, message))
         return messages
 
 
@@ -70,9 +76,12 @@ def has_prompt(message: str) -> bool:
 
 
 def failure(repository: str, pr: PullRequest, token: str) -> dict[str, str] | None:
-    messages: list[tuple[str, str]] = []
+    messages: list[tuple[str, str, str]] = []
     if pr.commits <= PR_COMMIT_LIMIT:
-        messages = [(c.sha, c.commit.message) for c in pr.get_commits()]
+        messages = [
+            (c.sha, c.commit.committer.email, c.commit.message)
+            for c in pr.get_commits()
+        ]
 
     def complete() -> bool:
         return (
@@ -82,13 +91,19 @@ def failure(repository: str, pr: PullRequest, token: str) -> dict[str, str] | No
         )
 
     if not complete() or any(
-        len(message) >= MESSAGE_LIMIT and not has_prompt(message)
-        for _, message in messages
+        email not in GITHUB_ACTIONS_EMAILS
+        and len(message) >= MESSAGE_LIMIT
+        and not has_prompt(message)
+        for _, email, message in messages
     ):
         messages = git_messages(repository, pr, token)
         if not complete():
             raise RuntimeError("PR 커밋 전체를 확인할 수 없습니다.")
-    missing = [sha[:7] for sha, message in messages if not has_prompt(message)]
+    missing = [
+        sha[:7]
+        for sha, email, message in messages
+        if email not in GITHUB_ACTIONS_EMAILS and not has_prompt(message)
+    ]
     if not missing:
         return None
     output = {

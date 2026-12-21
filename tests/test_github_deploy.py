@@ -289,6 +289,21 @@ def git_repository(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     return work, git, base
 
 
+def test_actions_committer_is_exempt_in_git_log(git_repository, monkeypatch):
+    _, git, base = git_repository
+    git("commit", "--allow-empty", "-m", "Missing")
+    human = git("rev-parse", "HEAD")
+    git("config", "user.email", "github-actions[bot]@users.noreply.github.com")
+    git("commit", "--allow-empty", "-m", "Publish release")
+    git("push", "origin", "HEAD:refs/pull/7/head")
+    pr = Mock(commits=2)
+    pr.base.sha = base
+    pr.head.sha = git("rev-parse", "HEAD")
+    monkeypatch.setattr(pr_human_prompt, "PR_COMMIT_LIMIT", 1)
+    failure = pr_human_prompt.failure("team-monolith-product/example", pr, "app-token")
+    assert failure["summary"].splitlines()[0] == f"대상 커밋: {human[:7]}"
+
+
 def test_prompt_after_api_truncation_uses_git_messages(git_repository):
     work, git, base = git_repository
     message = "Assets\n\n" + "a" * 66000 + "\nHuman Prompt: 수정해줘"
