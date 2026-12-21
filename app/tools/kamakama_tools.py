@@ -7,13 +7,7 @@ from pydantic import Field
 
 from api import google_drive_files as drive
 from service.kamakama_bot.files import GOOGLE_EXPORTS, read_content
-from service.knowledge.query import (
-    DEFAULT_CHAR_LIMIT,
-    QUERY_TOOL_DESCRIPTION,
-    run_query,
-)
 
-KNOWLEDGE_ACTOR = "bot:kamakama"
 MAX_FILE_BYTES = 20 * 1024 * 1024
 FOLDER_MIME = "application/vnd.google-apps.folder"
 SHEET_CHAR_LIMIT = 30000
@@ -139,17 +133,9 @@ async def read_sheet(
     return format_values(payload.get("valueRanges", []))
 
 
-@tool(description=QUERY_TOOL_DESCRIPTION)
-async def query_knowledge(sql: str, char_limit: int = DEFAULT_CHAR_LIMIT) -> str:
-    return await asyncio.to_thread(
-        run_query, sql, KNOWLEDGE_ACTOR, "query_knowledge", char_limit
-    )
-
-
 KAMAKAMA_TOOLS = [
     search_drive_files,
     read_drive_file,
     get_sheet_tabs,
     read_sheet,
-    query_knowledge,
 ]

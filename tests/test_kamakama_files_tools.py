@@ -249,3 +249,35 @@ def test_small_logo_page_skips_vision():
 def test_visual_pages_are_capped():
     data = make_pdf([""] * 9)
     assert files.pdf_visual_pages(data) == [0, 1, 2, 3]
+
+
+def test_agent_gets_requester_knowledge_tool(monkeypatch):
+    from app import kamakama
+
+    seen = {}
+
+    def fake_tools(client, user_id):
+        seen["user"] = user_id
+        return ["KNOWLEDGE"]
+
+    class FakeAgent:
+        async def ainvoke(self, payload, config):
+            return {"messages": [SimpleNamespace(text="답")]}
+
+    def fake_create_agent(model, agent_tools, system_prompt):
+        seen["tools"] = agent_tools
+        return FakeAgent()
+
+    monkeypatch.setattr(kamakama, "get_knowledge_query_tools", fake_tools)
+    monkeypatch.setattr(kamakama, "create_agent", fake_create_agent)
+    monkeypatch.setattr(kamakama, "ChatOpenAI", lambda **kwargs: None)
+    answer = asyncio.run(kamakama.run_agent(None, None, "C", "1.0", "질문", "U1"))
+    assert answer == "답"
+    assert seen["user"] == "U1"
+    assert seen["tools"][-1] == "KNOWLEDGE"
+    assert {t.name for t in seen["tools"][:-1]} == {
+        "search_drive_files",
+        "read_drive_file",
+        "get_sheet_tabs",
+        "read_sheet",
+    }

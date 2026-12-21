@@ -17,6 +17,7 @@ from api.google_sheets_writer import (
     post_values_batch_update,
 )
 from api.slack import download_file
+from app.knowledge import get_knowledge_query_tools
 from app.tools.kamakama_tools import KAMAKAMA_TOOLS
 from service.kamakama import admin_user_id, budget_sheets, business_channels
 from service.kamakama_bot import store
@@ -253,10 +254,16 @@ async def candidates_text(candidates: dict[str, dict]) -> str:
 
 
 async def run_agent(
-    client: AsyncWebClient, say, channel: str, thread: str, prompt: str
+    client: AsyncWebClient,
+    say,
+    channel: str,
+    thread: str,
+    prompt: str,
+    user_id: str | None,
 ) -> str:
     model = ChatOpenAI(model=DEFAULT_MODEL, output_version=RESPONSES_OUTPUT_VERSION)
-    agent = create_agent(model, KAMAKAMA_TOOLS, system_prompt=SYSTEM_PROMPT)
+    tools = KAMAKAMA_TOOLS + get_knowledge_query_tools(client, user_id)
+    agent = create_agent(model, tools, system_prompt=SYSTEM_PROMPT)
     status = ToolStatusHandler(
         say=say, thread_ts=thread, slack_client=client, channel=channel
     )
@@ -390,7 +397,7 @@ async def handle_request(client, say, event: dict, bot_user_id: str, business: s
     if wants_upload(request, transcript):
         candidates = await upload_candidates(client, channel, thread_files)
         prompt += await candidates_text(candidates)
-    answer = await run_agent(client, say, channel, thread, prompt)
+    answer = await run_agent(client, say, channel, thread, prompt, event.get("user"))
     answer = await attach_proposal(answer, channel, thread)
     answer = await attach_upload(answer, business, candidates)
     answer = mark_needs_approval(answer)

@@ -89,6 +89,7 @@ class Env:
         self.writes = []
         self.uploads = []
         self.upload_error = None
+        self.agent_users = []
 
 
 def slack_file(file_id, name):
@@ -117,8 +118,9 @@ def env(monkeypatch):
     async def read_thread(client, channel, thread_ts, question_ts):
         return SlackThread(channel, thread_ts, question_ts, list(state.thread_messages))
 
-    async def run_agent(client, say, channel, thread, prompt):
+    async def run_agent(client, say, channel, thread, prompt, user_id):
         state.prompts.append(prompt)
+        state.agent_users.append(user_id)
         return state.answers.pop(0)
 
     async def download_file(url, token):
@@ -262,6 +264,7 @@ def test_request_reads_thread_and_attachments(database, env):
     assert "[드라이브 업로드 후보" not in prompt
     assert slack.posts == ["*맞아요.* 8,800원 영수증이에요."]
     assert slack.reactions == ["eyes", "white_check_mark"]
+    assert env.agent_users == [WORKER]
 
 
 def test_proposals_accumulate_and_same_cell_is_replaced(database, env):
