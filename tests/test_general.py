@@ -11,7 +11,7 @@ from slack_bolt.authorization import AuthorizeResult
 from slack_bolt.request.async_request import AsyncBoltRequest
 from unittest.mock import AsyncMock, patch
 
-from app import general
+from app import general, robot_tools
 
 
 async def authorize_stub(**kwargs):
@@ -191,9 +191,11 @@ async def test_athena_tool_posts_result_to_thread():
         )
     }
     client = AsyncMock()
-    with patch.object(general, "find_channel_task_list", return_value=None):
-        with patch.multiple(general, **notion_factories):
-            with patch.object(general, "_get_user_squad", AsyncMock(return_value=None)):
+    with patch.object(robot_tools, "find_channel_task_list", return_value=None):
+        with patch.multiple(robot_tools, **notion_factories):
+            with patch.object(
+                robot_tools, "_get_user_squad", AsyncMock(return_value=None)
+            ):
                 tools = await general.build_robot_tools(
                     client, "U1", "C123", "1700000000.000100"
                 )

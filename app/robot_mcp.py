@@ -38,7 +38,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from slack_sdk.errors import SlackApiError
 from slack_sdk.web.async_client import AsyncWebClient
 
-from app.general import build_thread_tools
+from app.robot_tools import build_thread_tools
 from app.mcp_common import AdminToken
 from app.tools.data_tools import DATA_GUIDE, get_data_tools
 from app.tools.notion_page_tools import get_notion_page_tools

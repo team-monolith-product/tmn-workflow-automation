@@ -11,7 +11,7 @@ import psycopg
 import pytest
 from pydantic import ValidationError
 
-from app import general
+from app import general, robot_tools
 from app.task_list import TaskInput, get_task_list_write_tools
 from service.slack_task_list import (
     ChannelTaskList,
@@ -473,9 +473,11 @@ async def build_tools_with(channel: str, **task_list_patch) -> set[str]:
     factories = {
         name: (lambda *args, name=name, **kwargs: name) for name in NOTION_FACTORIES
     }
-    with patch.object(general, "find_channel_task_list", **task_list_patch):
-        with patch.multiple(general, **factories):
-            with patch.object(general, "_get_user_squad", AsyncMock(return_value=None)):
+    with patch.object(robot_tools, "find_channel_task_list", **task_list_patch):
+        with patch.multiple(robot_tools, **factories):
+            with patch.object(
+                robot_tools, "_get_user_squad", AsyncMock(return_value=None)
+            ):
                 tools = await general.build_robot_tools(
                     AsyncMock(), REQUESTER, channel, "1700000000.000100"
                 )

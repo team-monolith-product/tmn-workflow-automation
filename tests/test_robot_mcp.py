@@ -8,7 +8,7 @@ from langchain_core.tools import tool
 from mcp.server.mcpserver.exceptions import ToolError
 from slack_sdk.errors import SlackApiError
 
-from app import general
+from app import general, robot_tools
 from app.general import ROBOT_INSTRUCTIONS
 from app.knowledge_mcp import build_mcp
 from app.robot_mcp import _as_text, parse_slack_thread_url
@@ -382,13 +382,13 @@ async def _robot_and_thread_tool_names() -> tuple[set[str], set[str]]:
         )
     }
     with patch.object(
-        general, "find_channel_task_list", return_value=None
-    ), patch.multiple(general, **factories), patch.object(
-        general, "_get_user_squad", AsyncMock(return_value=None)
+        robot_tools, "find_channel_task_list", return_value=None
+    ), patch.multiple(robot_tools, **factories), patch.object(
+        robot_tools, "_get_user_squad", AsyncMock(return_value=None)
     ):
         args = (AsyncMock(), "U01OWNER", "C01ROBOT", "1700000000.123456")
         robot = await general.build_robot_tools(*args)
-        thread = await general.build_thread_tools(*args)
+        thread = await robot_tools.build_thread_tools(*args)
     return (
         {getattr(t, "name", t) for t in robot},
         {getattr(t, "name", t) for t in thread},
