@@ -2,7 +2,8 @@
 AWS SES API 래퍼 함수들
 
 SES v2 API 를 씁니다. v1 SendRawEmail 은 한 통에 10MB 까지라 첨부가 든
-메일을 보내기에 작고, v2 는 40MB 까지 받습니다. IAM 권한은 ses:SendEmail 입니다.
+메일을 보내기에 작고, v2 는 40MB 까지 받습니다. v2 SendEmail 이라도 Raw 로 보내면
+IAM 은 ses:SendRawEmail 권한을 봅니다. ses:SendEmail 만 있으면 AccessDeniedException 입니다.
 """
 
 import os
