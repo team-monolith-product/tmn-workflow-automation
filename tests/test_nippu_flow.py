@@ -1,9 +1,3 @@
-"""니뿌봇 발행 흐름을 실제 Postgres 에 돌려보는 테스트 (슬랙·볼타·LLM 은 가짜)
-
-NIPPU_TEST_DATABASE_URL 이 없으면 건너뜁니다. 테스트마다 스키마를 새로 만들어
-009 마이그레이션을 적용하고, 끝나면 지웁니다. 값은 전부 가짜입니다.
-"""
-
 import asyncio
 import json
 import os
@@ -180,7 +174,6 @@ def test_request_preview_then_admin_approves_once(database, env):
     assert any("국세청 전송 완료" in p for p in slack.posts)
     assert any("연습 모드라 매출장에는 적지 않았어요" in p for p in slack.posts)
 
-    # 같은 스레드 재승인 → 다시 발행하지 않는다
     run(slack, mention(ADMIN, "승인", "100.4"))
     assert len(env.issued) == 1
     assert "이미 발행했어요" in slack.posts[-1]
@@ -194,7 +187,6 @@ def test_claim_lets_only_one_approval_through(database, env):
     ]
     assert claims[0] is not None
     assert claims[1] is None
-    # 발행에 들어간 스레드는 새 요청으로 덮이지 않는다
     assert (
         store.save_pending(CHANNEL, THREAD, {"identificationNumber": "2", "total": 2})
         is None

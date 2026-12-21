@@ -1,5 +1,3 @@
-"""니뿌봇 세금계산서 규칙 테스트 (값은 전부 가짜)"""
-
 import pytest
 
 from service.nippu.invoice import (

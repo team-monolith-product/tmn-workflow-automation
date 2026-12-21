@@ -55,7 +55,6 @@ sentry_sdk.init(
 # 앱 초기화
 app = AsyncApp(token=os.environ.get("SLACK_BOT_TOKEN"))
 app_contents = AsyncApp(token=os.environ.get("SLACK_BOT_TOKEN_CONTENTS"))
-# 니뿌봇: 세금계산서 발행(정산). 하영님 PC 에서 옮겨 왔다.
 app_nippu = AsyncApp(token=os.environ.get("NIPPU_BOT_TOKEN"))
 
 # 이벤트 핸들러 등록
@@ -96,7 +95,6 @@ async def main():
             name=func.__name__,
         )
 
-    # 니뿌봇: 국세청 승인번호·PDF 를 기다리는 계산서를 마무리한다
     scheduler.add_job(
         finish_unfinished,
         "interval",

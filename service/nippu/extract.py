@@ -1,11 +1,3 @@
-"""
-계산서 요청 스레드에서 발행 정보를 읽는다 (니뿌봇)
-
-LLM 은 첨부(사업자등록증·고유번호증 PDF/이미지)와 글을 읽고 값을 **제안**만 한다.
-도구는 없다. 금액 계산·검증은 service.nippu.invoice 가 하고, 발행은 하영님 승인 뒤
-봇 코드가 한다.
-"""
-
 import base64
 
 from langchain_core.language_models import BaseChatModel
@@ -14,7 +6,6 @@ from pydantic import BaseModel, Field
 
 from service.llm import DEFAULT_MODEL
 
-# 한 요청에 붙일 첨부 수·크기. 등록증 한두 장이면 충분하다
 MAX_FILES = 6
 MAX_FILE_BYTES = 20 * 1024 * 1024
 IMAGE_TYPES = {"png", "jpg", "jpeg", "gif", "webp"}
@@ -85,7 +76,6 @@ class Extracted(BaseModel):
 
 
 def file_block(name: str, data: bytes) -> dict | None:
-    """첨부 하나를 LLM 입력 블록으로. 읽을 수 없는 형식이면 None"""
     suffix = name.rsplit(".", 1)[-1].lower() if "." in name else ""
     encoded = base64.b64encode(data).decode()
     if suffix == "pdf":
@@ -114,13 +104,6 @@ async def extract_invoice(
     blocks: list[dict],
     llm: BaseChatModel | None = None,
 ) -> Extracted:
-    """스레드 글과 첨부에서 발행 정보를 읽는다.
-
-    Args:
-        transcript: 스레드 전체 글 (맨 위가 원글)
-        blocks: file_block 으로 만든 첨부 블록
-        llm: 테스트용. 생략하면 기본 모델
-    """
     structured = _model(llm).with_structured_output(Extracted)
     return await structured.ainvoke(
         [
@@ -142,7 +125,6 @@ async def extract_invoice(
 async def answer_after_issue(
     transcript: str, record: str, llm: BaseChatModel | None = None
 ) -> str:
-    """발행 끝난 스레드의 질문에 답만 한다. 도구 없음"""
     response = await _model(llm).ainvoke(
         [
             {"role": "system", "content": AFTER_ISSUE_PROMPT},
