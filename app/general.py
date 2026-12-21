@@ -34,6 +34,7 @@ from .tools.redash_tools import (
     read_redash_dashboard,
     read_redash_query,
 )
+from .tools.slack_tools import get_list_members_tool, get_message_reactions_tool
 from .wa import handle_wa
 
 # 상수들
@@ -178,6 +179,10 @@ async def _build_tools(
         + get_knowledge_query_tools(client, user_id)
         + [draft_sms]
         + get_ops_mail_tools(client, thread)
+        + [
+            get_list_members_tool(client),
+            get_message_reactions_tool(client, channel, thread_ts),
+        ]
         # 수백 행짜리 집계는 표를 컨텍스트에 실어 눈으로 세면 틀린다. 코드로 센다.
         # 차트는 슬랙에 올라가므로 클라이언트와 채널을 함께 넘긴다.
         + [
