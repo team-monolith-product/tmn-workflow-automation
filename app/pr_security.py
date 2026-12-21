@@ -14,7 +14,7 @@ from github import (
 from github.Repository import Repository
 from requests import RequestException
 
-from app import pr_human_prompt, pr_self_review
+from app import agents_policy, pr_human_prompt, pr_self_review
 from service.db import connect
 from service.pr_security_review import ReviewUnavailable, review_repository
 from service.review_budget import BudgetExhausted
@@ -92,6 +92,10 @@ def requires_peer(check) -> bool:
     return check.status == "completed" and check.output.title in {NEEDS_PEER, PEER_PASS}
 
 
+def preflight(repository, pr, token):
+    return pr_human_prompt.failure(repository, pr, token) or agents_policy.failure(pr)
+
+
 def prepare_review(
     repository,
     number,
@@ -141,7 +145,7 @@ def prepare_review(
         if button_id is not None and (not row or row["check_id"] != button_id):
             return False
         exempt = pr_self_review.is_renovate(pr)
-        failure = None if exempt else pr_human_prompt.failure(repository, pr, token)
+        failure = None if exempt else preflight(repository, pr, token)
         if exempt:
             conclusion, output = "success", pr_self_review.EXEMPT
         elif failure:
@@ -157,11 +161,11 @@ def prepare_review(
         )
         if check is not None and not (failure and requires_peer(check)):
             check_id = check.id
-            was_missing = (
-                check.conclusion == "failure"
-                and check.output.title == pr_human_prompt.TITLE
-            )
-            if (failure or exempt or was_missing) and (
+            was_blocked = check.conclusion == "failure" and check.output.title in {
+                pr_human_prompt.TITLE,
+                agents_policy.TITLE,
+            }
+            if (failure or exempt or was_blocked) and (
                 check.conclusion != conclusion
                 or check.output.title != output["title"]
                 or check.output.summary != output["summary"]
@@ -502,7 +506,7 @@ def process(job) -> None:
             update_job(job, "check_id=%(cid)s", cid=check.id)
 
         if not pr_self_review.is_renovate(pr):
-            failure = pr_human_prompt.failure(repository, pr, token)
+            failure = preflight(repository, pr, token)
             if failure:
                 if requires_peer(check):
                     prepare_review(repository, job["pr"], job["installation"])

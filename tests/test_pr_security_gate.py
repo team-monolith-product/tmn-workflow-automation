@@ -11,7 +11,7 @@ from github import GithubException
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
 
-from app import pr_human_prompt, pr_security, pr_self_review
+from app import agents_policy, pr_human_prompt, pr_security, pr_self_review
 from service.db import connect
 from service.review_budget import BudgetExhausted, ReviewBudget
 
@@ -453,6 +453,33 @@ def peer_review(pr):
             state="APPROVED",
         )
     ]
+
+
+def test_managed_prefix_is_checked_before_ai_and_deployment(gate):
+    pr = gate.pr
+    pr.base.repo.fork = False
+    pr.base.repo.default_branch = pr.base.ref
+    pr.base.repo.owner.login = REPO.split("/", maxsplit=1)[0]
+    pr.changed_files = 1
+    pr.get_files.return_value = [
+        SimpleNamespace(filename="AGENTS.md", previous_filename=None)
+    ]
+    text = agents_policy.render("v1", "")
+    base = dict(text=text, byteSize=len(text), isTruncated=False, isBinary=False)
+    files = {"base": base, "head": None, "override": None}
+    pr.base.repo.requester.graphql_query.return_value = {}, {
+        "data": {"repository": files}
+    }
+    assert pr_security.prepare_review(REPO, 5, 9)
+    assert gate.checks[1].output.title == agents_policy.TITLE
+    peer_review(pr)
+    pr_security.enqueue(REPO, 5, BASE, HEAD, 9, 45, "deploy")
+    assert pr_security.work_once()
+    gate.model.assert_not_called()
+    gate.deploy.assert_not_called()
+    files["head"] = base
+    assert pr_security.prepare_review(REPO, 5, 9)
+    assert gate.checks[1].output.title == pr_security.REQUEST_TITLE
 
 
 def test_missing_prompts_are_reported_together_before_requesting_review(prompt):
