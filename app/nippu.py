@@ -1,20 +1,3 @@
-"""
-니뿌봇: 세금계산서 발행 (하영님 PC 의 invoice_listener.py 를 옮김)
-
-흐름
-1. 누구나 계산서 요청 글에 @nippu 를 태그한다.
-2. LLM 이 등록증·글을 읽어 발행 정보를 제안하고, 봇이 금액을 계산해 미리보기를 올린다.
-3. 하영님(NIPPU_DM_USER)만 같은 스레드에 "@nippu 승인" / "@nippu 반려" 할 수 있다.
-4. 승인되면 볼타 API 로 발행하고, 국세청 승인번호가 나오면 알림·PDF·매출장 기록을 한다.
-
-안전
-- 기본은 연습 모드(BOLTA_MODE=test). live 일 때만 국세청에 실제로 전송된다.
-- 같은 스레드는 다시 발행하지 않는다. 승인 대기 → 발행 중 전환을 DB 가 한 번만 허락한다.
-- 볼타 응답을 못 받으면 다시 보내지 않는다(발행됐을 수 있다). 하영님이 "@nippu 상태" 로
-  요청 관리번호를 조회해 찾는다.
-- 매출장은 실제 발행일 때만, 정산 전용 계정으로 빈 행에 값만 적는다.
-"""
-
 import asyncio
 import json
 import os
@@ -55,11 +38,9 @@ from service.slack import is_slack_hosted_file
 from .event_dedup import is_duplicate_event
 
 KST = timezone(timedelta(hours=9))
-# 발행은 되돌릴 수 없으니 "승인" 한 단어만 승인으로 본다 ("발행 진행해줘" 가 승인이 되지 않게)
 APPROVE_RE = re.compile(r"^\s*(발행\s*)?승인\s*[.!]?\s*$")
 REJECT_RE = re.compile(r"^\s*(반려|취소)\s*[.!]?\s*$")
 STATUS_RE = re.compile(r"^\s*상태\s*[.!?]?\s*$")
-# 승인 직후 바로 기다려 보는 횟수·간격 (연습 모드·빠른 전송은 여기서 끝난다)
 FINISH_TRIES, FINISH_INTERVAL = 8, 15
 NTS_WARN_AFTER = timedelta(hours=48)
 PDF_GIVE_UP_AFTER = timedelta(hours=24)
@@ -68,7 +49,6 @@ SLACK_CHUNK = 3500
 _names: dict[str, str] = {}
 
 
-# ---------- 설정 (전부 env: 공개 저장소라 ID 를 코드에 두지 않는다) ----------
 def invoice_channels() -> set[str]:
     return {c.strip() for c in os.environ["NIPPU_CHANNELS"].split(",") if c.strip()}
 
@@ -85,11 +65,9 @@ def is_live() -> bool:
 
 
 def supplier() -> dict:
-    """공급자(팀모노리스) 정보 -- 사업자번호·상호·대표자·담당 메일·주소·업태·종목"""
     return json.loads(os.environ["BOLTA_SUPPLIER_JSON"])
 
 
-# ---------- 슬랙 ----------
 async def post(client: AsyncWebClient, channel: str, thread_ts: str, text: str):
     for start in range(0, len(text), SLACK_CHUNK):
         await client.chat_postMessage(
@@ -98,13 +76,11 @@ async def post(client: AsyncWebClient, channel: str, thread_ts: str, text: str):
 
 
 async def react(client: AsyncWebClient, event: dict, name: str, remove: str = "eyes"):
-    """처리 표시를 바꾼다 (eyes → 결과)"""
     try:
         await client.reactions_remove(
             channel=event["channel"], timestamp=event["ts"], name=remove
         )
     except SlackApiError as error:
-        # 처음 받을 때 붙인 eyes 가 없는 경우뿐이다(승인·반려 메시지 등)
         if error.response["error"] != "no_reaction":
             raise
     await client.reactions_add(
@@ -124,7 +100,6 @@ async def user_name(client: AsyncWebClient, user_id: str | None) -> str:
 
 
 async def clean(client: AsyncWebClient, text: str, bot_user_id: str) -> str:
-    """봇 멘션을 지우고 사람 멘션은 @이름으로"""
     text = re.sub(rf"<@{bot_user_id}>\s*", "", text)
     for user_id in set(re.findall(r"<@(U\w+)>", text)):
         text = text.replace(f"<@{user_id}>", "@" + await user_name(client, user_id))
@@ -134,7 +109,6 @@ async def clean(client: AsyncWebClient, text: str, bot_user_id: str) -> str:
 async def read_request_thread(
     client: AsyncWebClient, channel: str, thread_ts: str, bot_user_id: str
 ) -> tuple[str, list[dict]]:
-    """스레드 전체 글과 첨부 블록"""
     lines, blocks = [], []
     pages = await client.conversations_replies(channel=channel, ts=thread_ts, limit=200)
     async for page in pages:
@@ -173,7 +147,6 @@ def approve_hint() -> str:
     )
 
 
-# ---------- 요청 → 미리보기 ----------
 async def handle_request(
     client: AsyncWebClient, event: dict, thread_ts: str, bot_user_id: str
 ) -> None:
@@ -184,7 +157,6 @@ async def handle_request(
     )
     extracted = await extract_invoice(transcript, blocks)
     if not extracted.is_request:
-        # 공지·안내 글에 태그된 경우 -- 답하지 않는다(10/12 안내 공지 사고)
         await client.reactions_remove(
             channel=channel, timestamp=event["ts"], name="eyes"
         )
@@ -230,19 +202,16 @@ async def handle_request(
     await react(client, event, "white_check_mark")
 
 
-# ---------- 승인 → 발행 ----------
 async def issue(client: AsyncWebClient, event: dict, thread_ts: str) -> None:
     channel = event["channel"]
     live = is_live()
     today = datetime.now(KST).date()
-    # 볼타는 한 번 쓴 관리번호를 다시 받지 않는다 → 거절 후 재승인 때도 새 번호
     reference = (
         f"{'live' if live else 'test'}-{channel}-{thread_ts.replace('.', '')}"
         f"-{int(time.time())}"
     )
     pending = await asyncio.to_thread(store.get, channel, thread_ts)
     invoice = pending["invoice"]
-    # 작성일자: 글에 적힌 날짜, 없으면 승인한 날
     issue_date = date.fromisoformat(invoice["date"]) if invoice["date"] else today
     row = await asyncio.to_thread(
         store.claim_for_issue, channel, thread_ts, reference, live, issue_date
@@ -259,7 +228,6 @@ async def issue(client: AsyncWebClient, event: dict, thread_ts: str) -> None:
             bolta.post_tax_invoice_issue, spec, reference, live
         )
     except requests.RequestException as error:
-        # 응답을 못 받음 -- 발행됐을 수도 있어 다시 보내지 않는다
         await asyncio.to_thread(store.mark_unknown, channel, thread_ts)
         await post(
             client,
@@ -312,7 +280,6 @@ async def accepted(
 
 
 async def check_unknown(client: AsyncWebClient, event: dict, row: dict) -> None:
-    """응답을 못 받은 건을 요청 관리번호로 조회한다 (하영님 "@nippu 상태")"""
     channel, thread_ts = row["channel_id"], row["thread_ts"]
     status, body = await asyncio.to_thread(
         bolta.get_tax_invoice_issue_status, row["client_reference_id"], row["live"]
@@ -335,9 +302,7 @@ async def check_unknown(client: AsyncWebClient, event: dict, row: dict) -> None:
     await react(client, event, "warning")
 
 
-# ---------- 마무리 (국세청 전송 완료 후) ----------
 async def finish(client: AsyncWebClient, row: dict) -> bool:
-    """국세청 승인번호가 나왔으면 알림·매출장·PDF 를 하고 True"""
     channel, thread_ts, live = row["channel_id"], row["thread_ts"], row["live"]
     status, got = await asyncio.to_thread(
         bolta.get_tax_invoice, row["issuance_key"], live
@@ -385,7 +350,6 @@ async def record_ledger(
     issue_date: str,
     live: bool,
 ) -> None:
-    """매출장 발행분 맨 아래 빈 행에 값만 적는다 (행 삽입 안 함, 9/10 사고)"""
     rows = ledger_rows(invoice, issue_date)
     if not live:
         lines = [
@@ -427,7 +391,6 @@ async def record_ledger(
         requests.RequestException,
         InvoiceError,
     ) as error:
-        # 발행은 이미 끝났다. 매출장만 사람이 적으면 되므로 알리고 넘어간다
         await post(
             client,
             channel,
@@ -445,7 +408,6 @@ async def record_ledger(
 
 
 async def attach_pdf(client: AsyncWebClient, row: dict) -> None:
-    """볼타 PDF 를 받아 스레드에 올린다. 주소는 5분 뒤 만료되니 받아서 올린다"""
     channel, thread_ts = row["channel_id"], row["thread_ts"]
     if not await asyncio.to_thread(store.claim_pdf, channel, thread_ts):
         return
@@ -453,7 +415,6 @@ async def attach_pdf(client: AsyncWebClient, row: dict) -> None:
         bolta.get_tax_invoice_pdf, row["issuance_key"], row["live"]
     )
     if (got or {}).get("status") != "READY" or not got.get("downloadUrl"):
-        # 승인번호 직후엔 아직 만드는 중인 경우가 흔하다 -- 다음 마무리 때 다시
         if datetime.now(UTC) - row["accepted_at"] > PDF_GIVE_UP_AFTER:
             await asyncio.to_thread(store.set_pdf_state, channel, thread_ts, "gave_up")
             await post(
@@ -479,7 +440,6 @@ async def attach_pdf(client: AsyncWebClient, row: dict) -> None:
             ),
         )
     except (requests.RequestException, SlackApiError) as error:
-        # 업로드 도중 실패하면 다시 올리지 않는다 (중복 업로드보다 알리는 편이 낫다)
         await asyncio.to_thread(store.set_pdf_state, channel, thread_ts, "failed")
         await post(
             client,
@@ -492,7 +452,6 @@ async def attach_pdf(client: AsyncWebClient, row: dict) -> None:
 
 
 async def finish_unfinished(client: AsyncWebClient) -> None:
-    """국세청 승인번호·PDF 를 기다리는 건을 마무리한다 (스케줄러가 1분마다)"""
     for row in await asyncio.to_thread(store.list_unfinished):
         if row["status"] == "accepted":
             await finish(client, row)
@@ -500,7 +459,6 @@ async def finish_unfinished(client: AsyncWebClient) -> None:
             await attach_pdf(client, row)
 
 
-# ---------- 발행 끝난 스레드 ----------
 async def answer_issued(
     client: AsyncWebClient, event: dict, row: dict, bot_user_id: str
 ) -> None:
@@ -524,7 +482,6 @@ async def answer_issued(
 async def read_request_thread_text(
     client: AsyncWebClient, channel: str, thread_ts: str, bot_user_id: str
 ) -> tuple[str, list]:
-    """첨부는 내려받지 않고 글만 (발행 뒤 질문에는 첨부가 필요 없다)"""
     lines = []
     pages = await client.conversations_replies(channel=channel, ts=thread_ts, limit=200)
     async for page in pages:
@@ -539,7 +496,6 @@ async def read_request_thread_text(
     return "\n".join(lines), []
 
 
-# ---------- 갈래 ----------
 async def dispatch(client: AsyncWebClient, event: dict, bot_user_id: str) -> None:
     channel = event["channel"]
     thread_ts = event.get("thread_ts") or event["ts"]
@@ -597,7 +553,6 @@ async def dispatch(client: AsyncWebClient, event: dict, bot_user_id: str) -> Non
 
 
 def register_nippu_handlers(app_nippu) -> None:
-    """니뿌봇 이벤트 핸들러를 등록한다."""
 
     @app_nippu.event("app_mention")
     async def app_mention_nippu(body, context, client):
@@ -607,7 +562,6 @@ def register_nippu_handlers(app_nippu) -> None:
         if event.get("bot_id"):
             return
         if event["channel"] not in invoice_channels():
-            # 증빙 확인 채널(하영님 PC 의 nippu_channel.py)은 아직 옮기지 않았다
             print(f"[니뿌] 계산서 채널이 아닌 멘션 무시: {event['channel']}")
             return
         await dispatch(client, event, context["bot_user_id"])

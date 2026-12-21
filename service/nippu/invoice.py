@@ -1,35 +1,21 @@
-"""
-세금계산서 발행 내용 다듬기 (니뿌봇)
-
-하영님 PC 의 invoice_listener.py 규칙을 옮겼다. LLM 은 등록증·요청 글을 읽어
-발행 정보를 **제안**만 하고, 금액 계산·검증·발행 본문은 전부 여기 코드가 한다.
-
-- 요청 글의 금액은 부가세 포함 합계다. 공급가 = round(합계 / 1.1), 세액 = 합계 - 공급가
-- 청구(CLAIM)·과세(TAXABLE) 고정. 작성일자는 글에 적힌 날짜, 없으면 승인한 날
-- 품목은 1~4개(국세청 한도)
-"""
-
 import re
 from datetime import date
 
 MAX_ITEMS = 4
 EMAIL_RE = re.compile(r"[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}")
-# 연습 모드에서는 실제 학교로 메일이 가지 않게 받는 메일을 바꾼다
 TEST_EMAIL = "test@example.com"
 
 
 class InvoiceError(ValueError):
-    """LLM 이 읽은 발행 정보가 발행할 수 없는 모양일 때. 사람에게 되돌린다."""
+    pass
 
 
 def split_total(total: int) -> tuple[int, int]:
-    """부가세 포함 합계 → (공급가액, 세액)"""
     supply = round(total / 1.1)
     return supply, total - supply
 
 
 def clean_unit_price(value) -> int | float | None:
-    """'91,852,202원' 같은 값도 숫자로. 비었거나 0 이하면 None"""
     if value in (None, ""):
         return None
     number = float(re.sub(r"[^\d.]", "", str(value)) or 0)
@@ -39,23 +25,11 @@ def clean_unit_price(value) -> int | float | None:
 
 
 def unit_price(supply: int, quantity: int) -> int | float:
-    """매출장 관행: 1명 단가(공급가 기준) 소수 둘째 자리, 나누어떨어지면 정수"""
     price = round(supply / quantity, 2)
     return int(price) if price == int(price) else price
 
 
 def validate(raw: dict) -> dict:
-    """LLM 이 낸 발행 정보를 검증하고 정규화한다.
-
-    Args:
-        raw: LLM 이 출력한 invoice 블록 (identificationNumber·organizationName·…·total)
-
-    Returns:
-        dict: 정규화된 발행 정보. items 는 품목이 여럿일 때만 있다
-
-    Raises:
-        InvoiceError: 사업자번호·이메일·금액·품목이 발행할 수 없는 값일 때
-    """
     brn = re.sub(r"\D", "", str(raw.get("identificationNumber") or ""))
     if len(brn) != 10:
         raise InvoiceError("사업자등록번호가 10자리가 아님")
@@ -127,11 +101,6 @@ def validate(raw: dict) -> dict:
 
 
 def items_of(invoice: dict) -> list[dict]:
-    """품목 목록에 공급가·세액·수량·단가를 채운다.
-
-    수량 없는 건(해커톤·잔금 등)은 수량 1. 단가는 요청 글에 적힌 값 우선,
-    없으면 공급가 ÷ 수량 (11/26 하영님).
-    """
     raw = invoice.get("items") or [
         {
             "itemName": invoice["itemName"],
@@ -162,7 +131,6 @@ def won(amount: int) -> str:
 
 
 def format_brn(brn: str) -> str:
-    """1234567890 → 123-45-67890"""
     return f"{brn[:3]}-{brn[3:5]}-{brn[5:]}"
 
 
@@ -173,13 +141,6 @@ def mode_label(live: bool) -> str:
 
 
 def build_preview(invoice: dict, live: bool, duplicate_on: str | None) -> str:
-    """승인 전 스레드에 올리는 발행 미리보기 (승인 안내 문장은 부르는 쪽이 붙인다)
-
-    Args:
-        invoice: validate 를 거친 발행 정보
-        live: 실발행 여부
-        duplicate_on: 같은 사업자번호·같은 합계를 최근 발행한 날. 없으면 None
-    """
     items = items_of(invoice)
     supply = sum(i["supply"] for i in items)
     tax = sum(i["tax"] for i in items)
@@ -226,14 +187,6 @@ def build_preview(invoice: dict, live: bool, duplicate_on: str | None) -> str:
 def build_issue_spec(
     invoice: dict, issue_date: str, supplier: dict, live: bool
 ) -> dict:
-    """볼타 발행 본문
-
-    Args:
-        invoice: validate 를 거친 발행 정보
-        issue_date: 작성일자 (YYYY-MM-DD)
-        supplier: 공급자(팀모노리스) 정보
-        live: False 면 받는 메일을 TEST_EMAIL 로 바꾼다
-    """
     items = items_of(invoice)
     email = invoice["email"] if live else TEST_EMAIL
     return {
@@ -265,7 +218,6 @@ def build_issue_spec(
 
 
 def customer_type(organization: str) -> str:
-    """school · univ · office · etc"""
     if re.search(r"학교$", organization) and not organization.endswith("대학교"):
         return "school"
     if "대학" in organization:
@@ -278,7 +230,6 @@ def customer_type(organization: str) -> str:
 
 
 def ledger_category(item_name: str, organization: str) -> tuple[str, str]:
-    """매출장 분류마스터의 대분류·세부. 못 정하면 빈칸 → 하영님께 고르라고 알린다"""
     kind = customer_type(organization)
     if "캠프" in item_name:
         return "10. AI 캠프(코들)", {
@@ -302,11 +253,6 @@ def ledger_category(item_name: str, organization: str) -> tuple[str, str]:
 
 
 def ledger_rows(invoice: dict, issue_date: str) -> list[list]:
-    """매출장 A~G, I~J 에 들어갈 품목별 행. H(비고 앞 칸)는 비운다
-
-    Returns:
-        list[list]: [작성일, 거래처, 품목, 수량, 단가, 공급가, 세액, None, 대분류, 세부]
-    """
     rows = []
     for item in items_of(invoice):
         category, sub = ledger_category(item["itemName"], invoice["organizationName"])
@@ -328,18 +274,6 @@ def ledger_rows(invoice: dict, issue_date: str) -> list[list]:
 
 
 def find_ledger_target(rows: list[list], count: int) -> int:
-    """매출장 발행분 맨 아래, '예정' 구역 위의 연속 빈 행 시작 번호(1부터)
-
-    행 삽입은 하지 않는다 -- 오른쪽 요약표·월별표와 행을 공유해서 삽입하면 표가
-    밀린다(9/10 사고). 빈 행에 값만 적는다.
-
-    Args:
-        rows: 매출장 A~C 열 값 (1행부터)
-        count: 필요한 행 수
-
-    Raises:
-        InvoiceError: 발행분과 예정 사이에 연속 빈 행이 모자랄 때
-    """
 
     def first(i: int) -> str:
         return str(rows[i - 1][0]) if i <= len(rows) and rows[i - 1] else ""
@@ -353,7 +287,6 @@ def find_ledger_target(rows: list[list], count: int) -> int:
         if first(i) and first(i) != "예정" and not first(i).startswith("계산서")
     ]
     planned = [i for i in range(1, len(rows) + 1) if first(i) == "예정"]
-    # 예정 구역이 없으면 시트 맨 아래 바깥(빈 행)에 붙인다
     limit = min(planned) if planned else len(rows) + count + 1
     start = max(dated) + 1 if dated else 1
     for i in range(start, limit - count + 1):
