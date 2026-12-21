@@ -99,7 +99,7 @@ def get_list_members_tool(client: AsyncWebClient) -> StructuredTool:
             include_guests: 게스트(외부 협력자) 계정도 넣을지. 기본은 정식 구성원만
 
         Returns:
-            인원수와 이름·표시 이름·직함·이메일 목록
+            인원수와 이름·표시 이름·직함 목록
         """
         members = await _active_members(client)
         full = [m for m in members if not m.get("is_restricted")]
@@ -112,7 +112,6 @@ def get_list_members_tool(client: AsyncWebClient) -> StructuredTool:
                     _name(m),
                     m["profile"].get("display_name", ""),
                     m["profile"].get("title", ""),
-                    m["profile"].get("email", ""),
                 ]
                 + (["게스트"] if m.get("is_restricted") else [])
             )
@@ -120,7 +119,7 @@ def get_list_members_tool(client: AsyncWebClient) -> StructuredTool:
         )
         return (
             f"정식 구성원 {len(full)}명, 게스트 {len(guests)}명 (봇·비활성 계정 제외)\n"
-            f"이름 | 표시 이름 | 직함 | 이메일\n{rows}"
+            f"이름 | 표시 이름 | 직함\n{rows}"
         )
 
     return list_slack_members
@@ -170,10 +169,12 @@ def get_message_reactions_tool(
 
         lines = []
         reacted: set[str] = set()
+        truncated = False
         for reaction in reactions:
             users = [u for u in reaction["users"] if u not in HIDDEN_USER_IDS]
             count = reaction["count"] - (len(reaction["users"]) - len(users))
             reacted.update(users)
+            truncated = truncated or count > len(users)
             cut = (
                 f" (슬랙이 {count}명 중 {len(users)}명만 알려줌)"
                 if count > len(users)
@@ -189,11 +190,18 @@ def get_message_reactions_tool(
             if m["id"] in in_channel and m["id"] not in reacted
         ]
         body = "\n".join(lines) if lines else "이모지가 없습니다."
+        warning = (
+            "\n주의: 슬랙이 누른 사람 일부만 알려줘서, 실제로 누른 사람이 "
+            "안 누른 사람 명단에 섞여 있을 수 있습니다."
+            if truncated
+            else ""
+        )
         return (
             f"{body}\n\n"
-            f"이모지를 하나라도 누른 사람 {len(reacted)}명\n"
+            f"이모지를 하나라도 누른 사람 {len(reacted & names.keys())}명\n"
             f"채널 멤버 중 안 누른 사람 {len(missing)}명 (봇·비활성 계정 제외): "
             + ", ".join(missing)
+            + warning
         )
 
     return get_message_reactions

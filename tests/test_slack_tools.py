@@ -58,7 +58,8 @@ async def test_게스트를_넣으면_표시가_붙는다(users):
 
     result = await tool.ainvoke({"include_guests": True})
 
-    assert "게스트손님 |  |  | u4@example.com | 게스트" in result
+    assert "게스트손님 |  |  | 게스트" in result
+    assert "@example.com" not in result
 
 
 def _client_with(message: dict, channel_members: list[str] | None = None) -> AsyncMock:
@@ -135,6 +136,7 @@ async def test_링크를_주면_그_메시지를_보고_잘린_목록은_밝힌�
 
     assert client.conversations_replies.await_args.kwargs["channel"] == "C09"
     assert "17명 중 1명만 알려줌" in result
+    assert result.endswith("섞여 있을 수 있습니다.")
 
 
 async def test_메시지를_못_찾으면_에러(users):
@@ -169,3 +171,17 @@ async def test_숨길_사용자는_어느_명단에도_나오지_않는다(users
 def test_링크가_아니면_에러():
     with pytest.raises(ValueError, match="슬랙 메시지 링크가 아닙니다"):
         _parse_message_link("https://example.com")
+
+
+async def test_봇이_누른_이모지는_누른_사람_수에_넣지_않는다(users):
+    client = _client_with(
+        {
+            "ts": "1700000000.000100",
+            "reactions": [{"name": "one", "count": 2, "users": ["U1", "UBOT"]}],
+        }
+    )
+    tool = get_message_reactions_tool(client, "C01", "1700000000.000100")
+
+    result = await tool.ainvoke({})
+
+    assert "이모지를 하나라도 누른 사람 1명" in result
