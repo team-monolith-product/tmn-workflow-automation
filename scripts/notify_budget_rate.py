@@ -1,15 +1,3 @@
-"""
-월 1회 예산 집행률 점검 알림 — 카마카마봇이 사업 채널에 '집행률 60% 이하' 항목을 알린다
-
-매월 첫 정산일(주간 정산 알림과 같은 날) 10시에 보낸다. 예산 탭은 정산 전용
-서비스 계정(FINANCE_SHEET_SERVICE_ACCOUNT_JSON)으로 읽는다. 각 시트를 그 계정에만
-공유한다 -- 사업 운영 계정에 공유하면 로봇이 read_sheet 로 읽을 수 있게 된다.
-
-사용:
-    python scripts/notify_budget_rate.py --dry-run --force          # 전 사업 미리보기
-    python scripts/notify_budget_rate.py --dry-run --force --biz 동행
-"""
-
 import sys
 from pathlib import Path
 
@@ -31,7 +19,6 @@ KST = timezone(timedelta(hours=9))
 
 
 def read_budget_tab(spreadsheet_id: str, tab: str) -> tuple[list[list], list[list]]:
-    """예산 탭 A1:Z80 의 표시값과 수식"""
     escaped = tab.replace("'", "''")
     ranges = [f"'{escaped}'!A1:Z80"]
     values = get_spreadsheet_values_batch(
@@ -49,14 +36,6 @@ def main(
     force: bool = False,
     only: str | None = None,
 ):
-    """이번 달 첫 정산일이면 사업 채널마다 집행률 낮은 항목을 알린다
-
-    Args:
-        dry_run: True 면 보내지 않고 출력만
-        today: 날짜 강제 (시험용)
-        force: 첫 정산일 판정을 건너뛴다 (미리보기용)
-        only: 한 사업만 (표시 이름)
-    """
     today = today or datetime.now(KST).date()
     if not force and not is_first_settlement_day_of_month(today):
         print(f"{today} 이번 달 첫 정산일 아님")

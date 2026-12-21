@@ -1,13 +1,3 @@
-"""
-매달 마지막 영업일 강사비·단기인력비 월 마감 안내 — 카마카마봇이 사업운영 채널에 발송
-
-스케줄러가 평일 15시에 부르고, 오늘이 그 달 마지막 영업일일 때만 보낸다.
-서류 마감은 다음 달 5일(10일 원천세 신고 5일 전), 주말·공휴일이면 직전 영업일.
-
-사용:
-    python scripts/notify_monthly_close.py --dry-run --today 2026-12-31
-"""
-
 import sys
 from pathlib import Path
 
@@ -42,7 +32,6 @@ MESSAGE = """<!channel> :calendar: *{m}월 강사비·단기인력비 마감 안
 
 
 def build_message(year: int, month: int) -> str:
-    """월 마감 안내 본문"""
     deadline = monthly_close_deadline(year, month)
     return MESSAGE.format(
         m=month,
@@ -51,12 +40,6 @@ def build_message(year: int, month: int) -> str:
 
 
 def main(dry_run: bool = False, today: date | None = None):
-    """오늘이 그 달 마지막 영업일이면 마감 안내를 보낸다
-
-    Args:
-        dry_run: True 면 보내지 않고 출력만
-        today: 날짜 강제 (시험용)
-    """
     today = today or datetime.now(KST).date()
     last = last_business_day(today.year, today.month)
     if today != last:

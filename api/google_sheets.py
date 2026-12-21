@@ -31,9 +31,6 @@ DEFAULT_ACCOUNT = "GOOGLE_SERVICE_ACCOUNT_JSON"
 # OPERATING 은 사업 운영 시트용 계정이다. 카탈로그에 실리고 봇이 read_sheet 로
 # 읽는 시트가 이 계정에 공유된 것들이다. Drive API 도 이쪽 프로젝트에만 켜져 있다.
 OPERATING_ACCOUNT = "OPERATING_SHEET_SERVICE_ACCOUNT_JSON"
-# FINANCE 는 정산 시트용 계정이다(카마카마·니뿌 정산 알림). 예산·인건비가 든
-# 시트라 로봇의 read_sheet·카탈로그에 열리면 안 된다 -- 그래서 OPERATING 과 나눈다.
-# 이 계정은 정산 코드만 쓴다. 봇 도구나 카탈로그에 연결하지 않는다.
 FINANCE_ACCOUNT = "FINANCE_SHEET_SERVICE_ACCOUNT_JSON"
 
 _clients: dict[str, gspread.Client] = {}

@@ -1,5 +1,3 @@
-"""카마카마봇 정기 알림 4종의 날짜 규칙·본문 테스트 (외부 API 는 가짜로 바꾼다)"""
-
 from datetime import date
 
 import pytest
@@ -7,7 +5,6 @@ import pytest
 from scripts import notify_weekly_settlement, notify_withholding_tax
 from service import budget_rate, settlement_calendar
 
-# 2026-12-25(금) 성탄절, 2027-01-01(금) 신정
 HOLIDAYS = {date(2026, 12, 25), date(2027, 1, 1)}
 
 
@@ -21,12 +18,10 @@ def fake_holidays(monkeypatch):
 
 def test_weekly_send_day_is_friday_or_earlier_for_holiday():
     assert settlement_calendar.weekly_send_day(date(2026, 12, 14)) == date(2026, 12, 18)
-    # 성탄절(금) → 목요일
     assert settlement_calendar.weekly_send_day(date(2026, 12, 21)) == date(2026, 12, 24)
 
 
 def test_first_settlement_day_skips_day_pulled_into_previous_month():
-    # 1/1(금) 신정 → 12/31(목) 정산일은 12월 것이므로 1월 첫 정산일은 1/8
     assert not settlement_calendar.is_first_settlement_day_of_month(date(2026, 12, 31))
     assert settlement_calendar.is_first_settlement_day_of_month(date(2027, 1, 8))
     assert settlement_calendar.is_first_settlement_day_of_month(date(2026, 12, 4))
@@ -34,15 +29,12 @@ def test_first_settlement_day_skips_day_pulled_into_previous_month():
 
 
 def test_withholding_due_date_moves_to_next_business_day():
-    # 2027-01-10 은 일요일 → 11일(월)
     assert settlement_calendar.withholding_due_date(2027, 1) == date(2027, 1, 11)
 
 
 def test_last_business_day_and_close_deadline():
     assert settlement_calendar.last_business_day(2026, 12) == date(2026, 12, 31)
-    # 2027-01-05(화) 는 영업일
     assert settlement_calendar.monthly_close_deadline(2026, 12) == date(2027, 1, 5)
-    # 2026-12-05 는 토요일 → 4일(금)
     assert settlement_calendar.monthly_close_deadline(2026, 11) == date(2026, 12, 4)
 
 

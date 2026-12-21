@@ -1,17 +1,3 @@
-"""
-주간 사업별 정산 알림 — 카마카마봇이 정산 담당(하영님)에게 DM
-
-정산일은 금요일. 금요일이 공휴일이면 그 주의 직전 영업일에 보낸다. 스케줄러가 평일 10시에 부르고, 오늘이 정산일일 때만 보낸다.
-
-사업별 마지막 감사일은 드라이브 감사 기록 폴더(KAMAKAMA_AUDIT_FOLDER_ID)의
-파일 이름 "YYYY-MM-DD_감사_<사업>" 에서 읽는다. 폴더는 정산 전용 서비스 계정
-(FINANCE_SHEET_SERVICE_ACCOUNT_JSON)에 공유되어 있어야 한다.
-
-사용:
-    python scripts/notify_weekly_settlement.py --dry-run
-    python scripts/notify_weekly_settlement.py --dry-run --today 2026-12-18
-"""
-
 import sys
 from pathlib import Path
 
@@ -32,7 +18,6 @@ from service.settlement_calendar import WEEKDAY, weekly_send_day
 load_dotenv()
 
 KST = timezone(timedelta(hours=9))
-# 정기 회차 대상 (선도교사 1·2권역은 정산 종료로 제외)
 BUSINESSES = [
     "동행",
     "기업연계",
@@ -49,14 +34,6 @@ STALE_DAYS = 7
 
 
 def last_audits(file_names: list[str]) -> dict[str, date]:
-    """감사 기록 파일 이름에서 사업별 마지막 감사 날짜를 뽑는다.
-
-    Args:
-        file_names: 드라이브 파일 이름 목록 (예: "2026-12-11_감사_동행.md")
-
-    Returns:
-        dict[str, date]: 사업 이름 → 마지막 감사일
-    """
     last: dict[str, date] = {}
     for name in file_names:
         match = AUDIT_NAME_RE.match(name)
@@ -71,7 +48,6 @@ def last_audits(file_names: list[str]) -> dict[str, date]:
 
 
 def fetch_audit_file_names(folder_id: str) -> list[str]:
-    """감사 기록 폴더에서 이름에 '감사'가 든 파일 이름"""
     files = list_drive_files(
         f"'{folder_id}' in parents and name contains '감사' and trashed=false",
         account=FINANCE_ACCOUNT,
@@ -81,12 +57,6 @@ def fetch_audit_file_names(folder_id: str) -> list[str]:
 
 
 def build_message(today: date, audits: dict[str, date] | None) -> str:
-    """주간 정산 알림 본문
-
-    Args:
-        today: 오늘
-        audits: 사업별 마지막 감사일. None 이면 감사 기록 폴더가 설정되지 않은 것
-    """
     lines = []
     for business in BUSINESSES:
         if audits is None:
@@ -111,12 +81,6 @@ def build_message(today: date, audits: dict[str, date] | None) -> str:
 
 
 def main(dry_run: bool = False, today: date | None = None):
-    """오늘이 이번 주 정산일이면 담당자에게 DM
-
-    Args:
-        dry_run: True 면 보내지 않고 출력만
-        today: 날짜 강제 (시험용)
-    """
     today = today or datetime.now(KST).date()
     send_day = weekly_send_day(today)
     if send_day != today:
