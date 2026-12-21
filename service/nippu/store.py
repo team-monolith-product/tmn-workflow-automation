@@ -5,8 +5,8 @@ from psycopg.types.json import Jsonb
 
 from service.db import connect, fetch_all, fetch_one
 
-LOCKED = ("issuing", "unknown", "accepted", "done")
 DUPLICATE_WINDOW = timedelta(days=60)
+FINISH_WINDOW = timedelta(days=14)
 
 
 def get(channel_id: str, thread_ts: str) -> dict[str, Any] | None:
@@ -19,21 +19,25 @@ def get(channel_id: str, thread_ts: str) -> dict[str, Any] | None:
 
 
 def save_pending(
-    channel_id: str, thread_ts: str, invoice: dict
+    channel_id: str, thread_ts: str, invoice: dict, live: bool
 ) -> dict[str, Any] | None:
     with connect() as conn:
         return fetch_one(
             conn,
             """
             INSERT INTO nippu_invoice
-                (channel_id, thread_ts, status, invoice, identification_number, total)
-            VALUES (%(channel_id)s, %(thread_ts)s, 'pending', %(invoice)s,
+                (channel_id, thread_ts, status, invoice, live,
+                 identification_number, total)
+            VALUES (%(channel_id)s, %(thread_ts)s, 'pending', %(invoice)s, %(live)s,
                     %(brn)s, %(total)s)
             ON CONFLICT (channel_id, thread_ts) DO UPDATE
                SET status = 'pending',
                    invoice = EXCLUDED.invoice,
+                   live = EXCLUDED.live,
                    identification_number = EXCLUDED.identification_number,
                    total = EXCLUDED.total,
+                   revision = nippu_invoice.revision + 1,
+                   preview_ts = NULL,
                    updated_at = now()
              WHERE nippu_invoice.status IN ('pending', 'cancelled')
             RETURNING *
@@ -42,10 +46,28 @@ def save_pending(
                 "channel_id": channel_id,
                 "thread_ts": thread_ts,
                 "invoice": Jsonb(invoice),
+                "live": live,
                 "brn": invoice["identificationNumber"],
                 "total": invoice["total"],
             },
         )
+
+
+def set_preview(
+    channel_id: str, thread_ts: str, revision: int, preview_ts: str
+) -> bool:
+    with connect() as conn:
+        row = fetch_one(
+            conn,
+            """
+            UPDATE nippu_invoice SET preview_ts = %s, updated_at = now()
+             WHERE channel_id = %s AND thread_ts = %s
+               AND status = 'pending' AND revision = %s
+            RETURNING 1 AS updated
+            """,
+            (preview_ts, channel_id, thread_ts, revision),
+        )
+    return row is not None
 
 
 def cancel(channel_id: str, thread_ts: str) -> dict[str, Any] | None:
@@ -66,19 +88,32 @@ def claim_for_issue(
     thread_ts: str,
     client_reference_id: str,
     live: bool,
-    issue_date: date,
+    approval_ts: str,
+    today: date,
 ) -> dict[str, Any] | None:
     with connect() as conn:
         return fetch_one(
             conn,
             """
             UPDATE nippu_invoice
-               SET status = 'issuing', client_reference_id = %s, live = %s,
-                   issue_date = %s, updated_at = now()
-             WHERE channel_id = %s AND thread_ts = %s AND status = 'pending'
+               SET status = 'issuing', client_reference_id = %(reference)s,
+                   issue_date = COALESCE((invoice->>'date')::date, %(today)s),
+                   updated_at = now()
+             WHERE channel_id = %(channel_id)s AND thread_ts = %(thread_ts)s
+               AND status = 'pending'
+               AND live = %(live)s
+               AND preview_ts IS NOT NULL
+               AND preview_ts::numeric < %(approval_ts)s::numeric
             RETURNING *
             """,
-            (client_reference_id, live, issue_date, channel_id, thread_ts),
+            {
+                "reference": client_reference_id,
+                "today": today,
+                "channel_id": channel_id,
+                "thread_ts": thread_ts,
+                "live": live,
+                "approval_ts": approval_ts,
+            },
         )
 
 
@@ -87,9 +122,10 @@ def release_to_pending(channel_id: str, thread_ts: str) -> None:
         conn.execute(
             """
             UPDATE nippu_invoice
-               SET status = 'pending', client_reference_id = NULL, live = NULL,
+               SET status = 'pending', client_reference_id = NULL,
                    issue_date = NULL, updated_at = now()
-             WHERE channel_id = %s AND thread_ts = %s AND status = 'issuing'
+             WHERE channel_id = %s AND thread_ts = %s
+               AND status IN ('issuing', 'unknown')
             """,
             (channel_id, thread_ts),
         )
@@ -125,20 +161,33 @@ def mark_accepted(
 
 
 def recent_duplicate(
-    identification_number: str, total: int, live: bool
+    identification_number: str,
+    total: int,
+    live: bool,
+    channel_id: str,
+    thread_ts: str,
 ) -> dict[str, Any] | None:
     with connect() as conn:
         return fetch_one(
             conn,
             """
-            SELECT * FROM nippu_invoice
+            SELECT *, COALESCE(accepted_at, updated_at) AS seen_at
+              FROM nippu_invoice
              WHERE identification_number = %s AND total = %s AND live = %s
-               AND status IN ('accepted', 'done')
-               AND accepted_at >= now() - %s
-             ORDER BY accepted_at DESC
+               AND status <> 'cancelled'
+               AND NOT (channel_id = %s AND thread_ts = %s)
+               AND COALESCE(accepted_at, updated_at) >= now() - %s
+             ORDER BY seen_at DESC
              LIMIT 1
             """,
-            (identification_number, total, live, DUPLICATE_WINDOW),
+            (
+                identification_number,
+                total,
+                live,
+                channel_id,
+                thread_ts,
+                DUPLICATE_WINDOW,
+            ),
         )
 
 
@@ -148,10 +197,11 @@ def list_unfinished() -> list[dict[str, Any]]:
             conn,
             """
             SELECT * FROM nippu_invoice
-             WHERE status = 'accepted'
+             WHERE (status = 'accepted' AND accepted_at >= now() - %s)
                 OR (status = 'done' AND pdf_state = 'waiting')
              ORDER BY accepted_at
             """,
+            (FINISH_WINDOW,),
         )
 
 

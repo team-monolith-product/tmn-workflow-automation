@@ -17,6 +17,10 @@ def main(path: str, dry_run: bool = False) -> None:
         if line.strip()
     ]
     print(f"기록 {len(records)}건 (live {sum(r['live'] for r in records)}건)")
+    print(
+        "옮긴 건은 모두 발행 완료로 들어갑니다. 이전 PC 의 니뿌봇을 끈 뒤 받은 파일인지,"
+        " 승인번호·PDF·매출장 마무리를 기다리는 건이 없는지 먼저 확인하세요."
+    )
     if dry_run:
         return
     inserted = sum(store.import_issued(record) for record in records)

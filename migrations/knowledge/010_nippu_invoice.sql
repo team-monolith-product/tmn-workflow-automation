@@ -5,6 +5,8 @@ CREATE TABLE IF NOT EXISTS nippu_invoice (
         status IN ('pending', 'cancelled', 'issuing', 'unknown', 'accepted', 'done')
     ),
     invoice             JSONB NOT NULL,
+    revision            INTEGER NOT NULL DEFAULT 1,
+    preview_ts          TEXT,
     live                BOOLEAN,
     client_reference_id TEXT UNIQUE,
     issuance_key        TEXT UNIQUE,
