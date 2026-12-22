@@ -122,10 +122,12 @@ def test_file_failure_does_not_drop_sibling(monkeypatch):
         response.iter_content.return_value = ["기술협상".encode()]
         with pytest.raises(ValueError, match="invalid"):
             read_file(
-                Attachment("bad.txt", "https://example.com"), None, check_active=Mock()
+                Attachment("bad.txt", "https://example.com"),
+                Mock(),
+                check_active=Mock(),
             )
         results = [
-            read_file(file, None, check_active=Mock())
+            read_file(file, Mock(), check_active=Mock())
             for file in [
                 *slack_files([{"files": [SLACK_FILE]}]),
                 Attachment("movie.mp4", ""),
@@ -220,12 +222,12 @@ def test_parent_lifecycle_and_stale_job(db):
     message = {"ts": "1.0", "files": [SLACK_FILE]}
     row = build_thread_row(source, "C", [message], "team.slack.com", 900, {})
     upsert_item(db, row)
-    item = db.execute(PENDING, {"luna": False}).fetchone()
+    item = next_job(db)
     with patch(
         "service.knowledge.attachments.download", return_value="협상장소".encode()
     ):
-        assert process(db, Mock(), item)
-        assert db.execute(PENDING, {"luna": False}).fetchone() is None
+        assert process(db, Mock(), item, Mock())
+        assert next_job(db) is None
         assert (
             db.execute(
                 "SELECT count(*) AS n FROM item WHERE raw_text LIKE '%협상장소%'"
@@ -233,13 +235,13 @@ def test_parent_lifecycle_and_stale_job(db):
             == 1
         )
         disable_source(db, "slack", "C")
-        assert not process(db, Mock(), item)
-        assert db.execute(PENDING, {"luna": False}).fetchone() is None
+        assert not process(db, Mock(), item, Mock())
+        assert next_job(db) is None
         saved = db.execute("SELECT * FROM item").fetchone()
         assert saved["raw_text"] == row["raw_text"]
         assert saved["content_hash"] == compute_content_hash(saved["raw_text"])
         upsert_source(db, "slack", "C", "공개")
-        pending = db.execute(PENDING, {"luna": False}).fetchone()
+        pending = next_job(db)
         db.commit()
         upsert_item(
             db,
@@ -252,7 +254,7 @@ def test_parent_lifecycle_and_stale_job(db):
                 {},
             ),
         )
-        assert not process(db, Mock(), pending)
+        assert not process(db, Mock(), pending, Mock())
         assert (
             "협상장소"
             not in db.execute("SELECT raw_text FROM item").fetchone()["raw_text"]
@@ -274,13 +276,13 @@ def test_notion_property_retry_and_disabled_root(db):
     client = Mock()
     client.pages.retrieve.return_value = page
     with patch("service.knowledge.attachments.download", side_effect=ValueError):
-        assert process(db, client, db.execute(PENDING, {"luna": False}).fetchone())
-    assert db.execute(PENDING, {"luna": False}).fetchone() is None
+        assert process(db, client, next_job(db), Mock())
+    assert next_job(db) is None
     db.execute("UPDATE item SET metadata = jsonb_set(metadata,'{retry_at}', '0')")
     with patch(
         "service.knowledge.attachments.download", return_value="현장 면담".encode()
     ):
-        assert process(db, client, db.execute(PENDING, {"luna": False}).fetchone())
+        assert process(db, client, next_job(db), Mock())
     child = db.execute("SELECT * FROM item WHERE type='file'").fetchone()
     assert child["title"] == "report.txt"
     assert child["raw_text"] == "현장 면담"
@@ -289,7 +291,7 @@ def test_notion_property_retry_and_disabled_root(db):
     assert client.pages.retrieve.call_count == 2
     disable_source(db, "notion", "page")
     upsert_source(db, "notion", "page", "회의록")
-    assert db.execute(PENDING, {"luna": False}).fetchone() is None
+    assert next_job(db) is None
     assert (
         db.execute("SELECT raw_text FROM item").fetchone()["raw_text"]
         == row["raw_text"]
@@ -312,7 +314,7 @@ async def test_deleted_thread_does_not_reload_attachments():
     client.conversations_replies.assert_not_called()
 
 
-def test_file_text_layers_and_late_luna(db):
+def test_file_text_layers_and_rename(db):
     import pymupdf
 
     with pymupdf.open() as doc:
@@ -335,12 +337,8 @@ def test_file_text_layers_and_late_luna(db):
         status="completed", output=[], output_text="기술협상장소"
     )
     with patch("service.knowledge.attachments.download", return_value=pdf) as get:
-        assert process(db, Mock(), db.execute(PENDING, {"luna": False}).fetchone())
-        assert db.execute(PENDING, {"luna": False}).fetchone() is None
-        before = db.execute("SELECT * FROM item WHERE type='file'").fetchone()
-        assert before["llm_text"] is None
-        assert before["raw_text"] == "Native-RFP-1024"
-        assert process(db, Mock(), db.execute(PENDING, {"luna": True}).fetchone(), luna)
+        assert process(db, Mock(), next_job(db), luna)
+        child = db.execute("SELECT * FROM item WHERE type='file'").fetchone()
         for term in ("native-rfp", "기술협상"):
             result = db.execute(
                 """
@@ -348,12 +346,11 @@ def test_file_text_layers_and_late_luna(db):
                 """,
                 (f"%{term}%", f"%{term}%"),
             ).fetchall()
-            assert [r["id"] for r in result] == [before["id"]]
-        child = result[0]
+            assert [r["id"] for r in result] == [child["id"]]
         assert child["parent_id"] == parent
         assert child["url"] == message["files"][0]["permalink"]
         assert child["distill_state"] == "skipped"
-        assert child["raw_text"] == before["raw_text"]
+        assert child["raw_text"] == "Native-RFP-1024"
         assert child["llm_text"] == "기술협상장소"
         assert (
             db.execute("SELECT raw_text FROM item WHERE id=%s", (parent,)).fetchone()[
@@ -361,18 +358,18 @@ def test_file_text_layers_and_late_luna(db):
             ]
             == row["raw_text"]
         )
-        assert db.execute(PENDING, {"luna": True}).fetchone() is None
+        assert next_job(db) is None
         upsert_item(db, row)
-        assert db.execute(PENDING, {"luna": True}).fetchone() is None
+        assert next_job(db) is None
         message["files"][0]["name"] = "수정.pdf"
         upsert_item(
             db, build_thread_row(source, "C", [message], "team.slack.com", 900, {})
         )
-        assert db.execute(PENDING, {"luna": True}).fetchone() is None
+        assert next_job(db) is None
         renamed = db.execute("SELECT * FROM item WHERE type='file'").fetchone()
         assert renamed["title"] == "수정.pdf"
         assert renamed["llm_text"] == child["llm_text"]
-        assert get.call_count == 2
+        get.assert_called_once()
         luna.responses.create.assert_called_once()
         args = luna.responses.create.call_args.kwargs
         assert args["model"] == "gpt-6-luna"
@@ -391,7 +388,7 @@ def test_shared_file_removed_only_from_edited_thread_and_cascade(db):
             message = {"ts": ts, "files": [SLACK_FILE, SLACK_FILE]}
             row = build_thread_row(source, "C", [message], "team.slack.com", 900, {})
             parents.append(upsert_item(db, row)["id"])
-            assert process(db, Mock(), db.execute(PENDING, {"luna": False}).fetchone())
+            assert process(db, Mock(), next_job(db), Mock())
     assert (
         db.execute("SELECT count(*) AS n FROM item WHERE type='file'").fetchone()["n"]
         == 2
@@ -447,21 +444,19 @@ def test_luna_resumes_after_batch_and_failure(db):
     luna.responses.create.side_effect = responses
     with patch("service.knowledge.attachments.download", return_value=pdf):
         for n in (5, 6, 7):
-            assert process(
-                db, Mock(), db.execute(PENDING, {"luna": True}).fetchone(), luna
-            )
+            assert process(db, Mock(), next_job(db), luna)
             saved = db.execute(
                 "SELECT llm_text, metadata FROM item WHERE type='file'"
             ).fetchone()
             assert saved["metadata"]["pages"] == n
             assert saved["llm_text"] == "\n".join(map(str, range(n)))
             if n == 6:
-                assert db.execute(PENDING, {"luna": True}).fetchone() is None
+                assert next_job(db) is None
                 db.execute(
                     "UPDATE item SET metadata=jsonb_set(metadata,'{retry_at}','0') WHERE type='file'"
                 )
     assert luna.responses.create.call_count == 8
-    assert db.execute(PENDING, {"luna": True}).fetchone() is None
+    assert next_job(db) is None
 
 
 def slack_parent(db, *names):
@@ -476,7 +471,7 @@ def slack_parent(db, *names):
 
 
 def next_job(db):
-    return db.execute(PENDING, {"luna": True}).fetchone()
+    return db.execute(PENDING).fetchone()
 
 
 def test_file_backoff_survives_sibling_batches_and_parent_edits(db):
@@ -523,7 +518,7 @@ def test_mid_read_parent_change(db, event):
             doc.new_page().insert_text((30, 50), f"Page {i}")
         pdf = doc.tobytes()
     row = slack_parent(db, "a.pdf", "b.pdf")
-    jobs = db.execute(PENDING, {"luna": True}).fetchall()
+    jobs = db.execute(PENDING).fetchall()
     luna = Mock()
 
     def response(**kwargs):
@@ -590,7 +585,7 @@ def test_notion_refresh_checks_ownership_and_version(db, event):
     }
     client.blocks.retrieve.side_effect = [block, toggle]
     with patch("service.knowledge.attachments.download", return_value=b"ok") as get:
-        assert process(db, client, next_job(db))
+        assert process(db, client, next_job(db), Mock())
         assert get.call_count == int(event == "nested")
         assert bool(db.execute("SELECT id FROM item WHERE type='file'").fetchone()) == (
             event == "nested"
@@ -616,9 +611,9 @@ def test_resubscribe_discovers_files_once(db):
     slack_parent(db, "old.txt")
     disable_source(db, "slack", "C")
     upsert_source(db, "slack", "C", "공개")
-    assert process(db, Mock(), next_job(db))
+    assert process(db, Mock(), next_job(db), Mock())
     with patch("service.knowledge.attachments.download", return_value=b"old text"):
-        assert process(db, Mock(), next_job(db))
+        assert process(db, Mock(), next_job(db), Mock())
     assert next_job(db) is None
     assert (
         db.execute("SELECT raw_text FROM item WHERE type='file'").fetchone()["raw_text"]
@@ -654,7 +649,7 @@ def test_stale_event_does_not_recreate_disabled_file(db):
     assert not db.execute("SELECT id FROM item WHERE type='file'").fetchall()
     assert next_job(db) is None
     upsert_source(db, "slack", "C", "공개")
-    assert process(db, Mock(), next_job(db))
+    assert process(db, Mock(), next_job(db), Mock())
     assert next_job(db) is not None
 
 
