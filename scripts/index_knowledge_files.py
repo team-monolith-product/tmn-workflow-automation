@@ -1,5 +1,4 @@
 import argparse
-import os
 import sys
 import time
 from pathlib import Path
@@ -31,7 +30,6 @@ PENDING = """
 SELECT i.id, i.indexed_at
 FROM item i JOIN data_source d ON d.id = i.data_source_id
 WHERE d.enabled AND i.metadata->>'file_state' IN ('discover','extract','luna')
-  AND (%(luna)s OR i.metadata->>'file_state' <> 'luna')
   AND COALESCE((i.metadata->>'retry_at')::bigint, 0) <= extract(epoch FROM now())
 ORDER BY (i.metadata->>'file_state' = 'discover'), i.indexed_at, i.id LIMIT 30
 """
@@ -95,7 +93,7 @@ def process(
     conn: psycopg.Connection,
     client: Client,
     item: dict[str, Any],
-    luna: OpenAI | None = None,
+    luna: OpenAI,
 ) -> bool:
     row = conn.execute(
         "SELECT i.*, d.source, d.external_id AS root_id " + ACTIVE, item
@@ -174,26 +172,25 @@ def process(
 
 def main(*, dry_run: bool = False) -> None:
     deadline = time.monotonic() + 50
-    enabled = os.getenv("KNOWLEDGE_FILE_LUNA") == "1"
     with connect() as conn:
         conn.autocommit = True
         if dry_run:
-            print([row["id"] for row in conn.execute(PENDING, {"luna": enabled})])
+            print([row["id"] for row in conn.execute(PENDING)])
             return
         if not conn.execute(
             "SELECT pg_try_advisory_lock(hashtext('index_knowledge_files')) AS locked"
         ).fetchone()["locked"]:
             return
-        luna = OpenAI(timeout=90, max_retries=0) if enabled else None
         notion = get_notion_client()
-        while time.monotonic() < deadline:
-            items = conn.execute(PENDING, {"luna": enabled}).fetchall()
-            if not items:
-                return
-            for item in items:
-                if time.monotonic() >= deadline:
+        with OpenAI(timeout=90, max_retries=0) as luna:
+            while time.monotonic() < deadline:
+                items = conn.execute(PENDING).fetchall()
+                if not items:
                     return
-                process(conn, notion, item, luna)
+                for item in items:
+                    if time.monotonic() >= deadline:
+                        return
+                    process(conn, notion, item, luna)
 
 
 if __name__ == "__main__":

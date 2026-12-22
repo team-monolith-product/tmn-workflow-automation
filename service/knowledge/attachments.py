@@ -220,7 +220,7 @@ def transcribe(client: OpenAI, path: Path, check_active: Callable[[], None]) -> 
 
 def read_file(
     file: Attachment,
-    client: OpenAI | None,
+    client: OpenAI,
     *,
     check_active: Callable[[], None],
     previous: Reading | None = None,
@@ -248,8 +248,6 @@ def read_file(
             text,
             truncated=truncated,
         )
-    if client is None:
-        return Reading("luna", text, truncated=truncated, partial=partial)
     pages = previous.pages if previous else 0
     parts = [previous.llm_text] if previous and previous.llm_text else []
     size = len(parts[0]) if parts else 0
