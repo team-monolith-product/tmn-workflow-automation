@@ -21,16 +21,18 @@ from service.knowledge.attachments import (
     slack_files,
 )
 from service.knowledge.ingest import compute_content_hash, sync_files
-from service.knowledge.notion import build_fetch_node, refresh_attachment
+from service.knowledge.notion import build_fetch_node, refresh_attachment, retrieve_node
 from service.knowledge.notion_events import resolve_root
 from service.notion_markdown import page_to_markdown
 from service.notion_transport import get_notion_client
 
-PENDING = """
+ELIGIBLE = """
 SELECT i.id, i.indexed_at
 FROM item i JOIN data_source d ON d.id = i.data_source_id
 WHERE d.enabled AND i.metadata->>'file_state' IN ('discover','extract','luna')
   AND COALESCE((i.metadata->>'retry_at')::bigint, 0) <= extract(epoch FROM now())
+"""
+PENDING = ELIGIBLE + """
 ORDER BY (i.metadata->>'file_state' = 'discover'), i.indexed_at, i.id LIMIT 30
 """
 
@@ -46,7 +48,7 @@ class Cancelled(Exception):
 
 
 def load_page(client: Client, page_id: str, root_id: str) -> dict[str, Any] | None:
-    page = client.pages.retrieve(page_id)
+    page = retrieve_node(client.pages.retrieve, page_id)
     if page.get("archived") or page.get("in_trash"):
         return None
     cache = {}

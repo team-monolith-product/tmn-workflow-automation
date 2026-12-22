@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -168,23 +169,27 @@ class Reading:
         return progress
 
 
+_parse_slots = threading.BoundedSemaphore(3)
+
+
 def parse(
     data: bytes, suffix: str, *, folder: Path | None = None, start: int = 0
 ) -> Extraction:
     args = [str(folder), str(start)] if folder is not None else []
-    result = subprocess.run(
-        [sys.executable, "-m", "service.knowledge.extract_file", suffix, *args],
-        cwd=Path(__file__).resolve().parents[2],
-        input=data,
-        capture_output=True,
-        check=True,
-        timeout=90,
-        env={
-            k: v
-            for k, v in os.environ.items()
-            if k in {"PATH", "LANG", "LD_LIBRARY_PATH", "SYSTEMROOT", "TEMP", "TMP"}
-        },
-    )
+    with _parse_slots:
+        result = subprocess.run(
+            [sys.executable, "-m", "service.knowledge.extract_file", suffix, *args],
+            cwd=Path(__file__).resolve().parents[2],
+            input=data,
+            capture_output=True,
+            check=True,
+            timeout=90,
+            env={
+                k: v
+                for k, v in os.environ.items()
+                if k in {"PATH", "LANG", "LD_LIBRARY_PATH", "SYSTEMROOT", "TEMP", "TMP"}
+            },
+        )
     return Extraction(**json.loads(result.stdout))
 
 

@@ -14,6 +14,7 @@
 import json
 import threading
 from collections.abc import Callable
+from concurrent.futures import Future
 from copy import deepcopy
 from datetime import datetime, timedelta
 from typing import Any
@@ -83,6 +84,32 @@ def parent_ref(node: dict[str, Any]) -> tuple[str, str] | None:
     return kind, parent[kind]
 
 
+_inflight: dict[tuple[Callable[[str], dict[str, Any]], str], Future[dict[str, Any]]] = (
+    {}
+)
+_inflight_lock = threading.Lock()
+
+
+def retrieve_node(get: Callable[[str], dict[str, Any]], node_id: str) -> dict[str, Any]:
+    key = (get, node_id)
+    pending: Future[dict[str, Any]] = Future()
+    with _inflight_lock:
+        existing = _inflight.setdefault(key, pending)
+    if existing is not pending:
+        return existing.result()
+    try:
+        node = get(node_id)
+    except BaseException as exc:
+        pending.set_exception(exc)
+        raise
+    else:
+        pending.set_result(node)
+        return node
+    finally:
+        with _inflight_lock:
+            del _inflight[key]
+
+
 def build_fetch_node(
     client: Client, cache: dict[str, dict[str, Any] | None]
 ) -> Callable[[str, str], dict[str, Any] | None]:
@@ -113,7 +140,7 @@ def build_fetch_node(
         if node_id not in cache:
             get = retrieve.get(kind)
             try:
-                cache[node_id] = get(node_id) if get else None
+                cache[node_id] = retrieve_node(get, node_id) if get else None
             except Exception:
                 cache[node_id] = None
         return cache[node_id]
