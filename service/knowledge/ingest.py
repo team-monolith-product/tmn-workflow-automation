@@ -15,17 +15,20 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import psycopg
+from psycopg.types.json import Jsonb
+
+from service.knowledge.attachments import Attachment, slack_files
 
 UPSERT_ITEM = """
 INSERT INTO item (
-    data_source_id, external_id,
+    data_source_id, external_id, type,
     url, title, author,
     source_created_at, source_updated_at,
     raw, raw_text, metadata, content_hash,
     distill_state, distill_after
 )
 VALUES (
-    %(data_source_id)s, %(external_id)s,
+    %(data_source_id)s, %(external_id)s, %(type)s,
     %(url)s, %(title)s, %(author)s,
     %(source_created_at)s, %(source_updated_at)s,
     %(raw)s, %(raw_text)s, %(metadata)s, %(content_hash)s,
@@ -53,7 +56,7 @@ ON CONFLICT (data_source_id, external_id) DO UPDATE SET
                             THEN item.distill_after
                             ELSE EXCLUDED.distill_after
                         END,
-    indexed_at        = now()
+    indexed_at        = clock_timestamp()
 RETURNING id, (xmax = 0) AS inserted
 """
 
@@ -207,6 +210,8 @@ def build_thread_row(
     has_human = any(not participant.startswith("bot:") for participant in participants)
 
     return {
+        "type": "slack_thread",
+        "files": slack_files(messages),
         "data_source_id": data_source_id,
         "external_id": f"{channel_id}:{thread_ts}",
         "url": (
@@ -249,6 +254,62 @@ def upsert_item(conn: psycopg.Connection, row: dict[str, Any]) -> dict[str, Any]
     Returns:
         dict[str, Any]: id와 inserted 여부
     """
-    with conn.cursor() as cur:
-        cur.execute(UPSERT_ITEM, row)
-        return cur.fetchone()
+    with conn.transaction():
+        files = row.get("files")
+        if (
+            files
+            and not conn.execute(
+                "SELECT 1 FROM data_source WHERE id=%s AND enabled FOR SHARE",
+                (row["data_source_id"],),
+            ).fetchone()
+        ):
+            row = dict(
+                row,
+                metadata=Jsonb(
+                    {**json.loads(row["metadata"]), "file_state": "discover"}
+                ),
+            )
+            files = []
+        result = conn.execute(UPSERT_ITEM, row).fetchone()
+        if files is not None and (files or not result["inserted"]):
+            sync_files(conn, result["id"], files)
+        return result
+
+
+def sync_files(conn: psycopg.Connection, parent: int, files: list[Attachment]) -> None:
+    conn.execute(
+        "DELETE FROM item WHERE parent_id = %s AND NOT (raw->>'key' = ANY(%s::text[]))",
+        (parent, [f.key for f in files]),
+    )
+    if not files:
+        return
+    conn.execute(
+        """
+        INSERT INTO item (type, parent_id, data_source_id, external_id, url, title, author,
+            source_created_at, source_updated_at, raw, raw_text, metadata, content_hash, distill_state)
+        SELECT 'file', i.id, i.data_source_id, 'file:' || i.id || ':' || f.key,
+            COALESCE(NULLIF(f.permalink,''), i.url), f.name, i.author,
+            i.source_created_at, i.source_updated_at, jsonb_strip_nulls(jsonb_build_object(
+                'key', f.key, 'block_id', f.block_id)), '', '{"file_state":"extract"}', %s, 'skipped'
+        FROM item i CROSS JOIN jsonb_to_recordset(%s) AS f(key text, name text, permalink text, block_id text)
+        WHERE i.id = %s
+        ON CONFLICT (data_source_id, external_id) DO UPDATE SET
+            url = EXCLUDED.url, title = EXCLUDED.title
+        WHERE (item.url, item.title) IS DISTINCT FROM (EXCLUDED.url, EXCLUDED.title)
+        """,
+        (
+            compute_content_hash(""),
+            Jsonb(
+                [
+                    {
+                        "key": f.key,
+                        "name": f.name,
+                        "permalink": f.permalink,
+                        "block_id": f.block_id,
+                    }
+                    for f in files
+                ]
+            ),
+            parent,
+        ),
+    )

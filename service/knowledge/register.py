@@ -17,7 +17,7 @@ VALUES (%(source)s, %(external_id)s, %(name)s, %(config)s, true)
 ON CONFLICT (source, external_id) DO UPDATE SET
     name    = EXCLUDED.name,
     config  = EXCLUDED.config,
-    enabled = true
+    enabled = CASE WHEN EXCLUDED.source = 'notion' THEN data_source.enabled ELSE true END
 RETURNING id
 """
 
@@ -96,4 +96,16 @@ def disable_source(
     row = conn.execute(
         DISABLE_SOURCE, {"source": source, "external_id": external_id}
     ).fetchone()
+    if row and source in {"slack", "notion"}:
+        conn.execute(
+            """
+            UPDATE item SET metadata = metadata || '{"file_state":"discover"}'::jsonb,
+                indexed_at = clock_timestamp()
+            WHERE data_source_id = %s AND id IN (SELECT parent_id FROM item WHERE type = 'file' AND data_source_id = %s)
+            """,
+            (row["id"], row["id"]),
+        )
+        conn.execute(
+            "DELETE FROM item WHERE data_source_id = %s AND type = 'file'", (row["id"],)
+        )
     return row["id"] if row else None

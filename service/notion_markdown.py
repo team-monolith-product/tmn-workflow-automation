@@ -46,7 +46,9 @@ def _table_to_markdown(converter: NotionToMarkdown, block: dict[str, Any]) -> st
     return md.table(rows) if rows else ""
 
 
-def page_to_markdown(client: Client, page_id: str) -> str:
+def page_to_markdown(
+    client: Client, page_id: str, *, file_blocks: list[dict[str, Any]] | None = None
+) -> str:
     """페이지 본문과 파일명을 보존하며 마크다운 문자열로 변환합니다.
 
     Args:
@@ -57,9 +59,30 @@ def page_to_markdown(client: Client, page_id: str) -> str:
         str: 페이지 본문의 마크다운
     """
     converter = NotionToMarkdown(notion_client=client)
-    converter.set_custom_transformer(
-        "file", lambda block: _file_without_type_to_markdown(block, page_id)
-    )
+
+    def render_file(block: dict[str, Any]) -> str | None:
+        content = block[block["type"]]
+        if file_blocks is not None and content.get("type") == "file":
+            file_blocks.append(block)
+            return _file_without_type_to_markdown(
+                {
+                    "id": block["id"],
+                    "file": {
+                        "name": content.get("name") or block["type"],
+                        "caption": content.get("caption", []),
+                    },
+                },
+                page_id,
+            )
+        if block["type"] == "file":
+            return _file_without_type_to_markdown(block, page_id)
+        return None
+
+    converter.set_custom_transformer("file", render_file)
+    if file_blocks is not None:
+        converter.config["parse_child_pages"] = False
+        for kind in ("pdf", "image", "audio", "video"):
+            converter.set_custom_transformer(kind, render_file)
     converter.set_custom_transformer(
         "table", lambda block: _table_to_markdown(converter, block)
     )
