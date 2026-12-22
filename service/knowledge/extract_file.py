@@ -3,11 +3,13 @@ import json
 import sys
 import zipfile
 from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    import pymupdf
     from pptx.shapes.shapetree import GroupShapes, SlideShapes
 
 MAX_BYTES = 100 * 1024 * 1024
@@ -18,12 +20,22 @@ OFFICE = {".docx", ".pptx", ".xlsx"}
 SUPPORTED = IMAGES | TEXT | OFFICE | {".pdf", ".hwp", ".hwpx", ".zip"}
 
 
-def _pdf(content: bytes) -> str:
+class PasswordRequired(Exception):
+    pass
+
+
+@contextmanager
+def _open_pdf(content: bytes) -> Iterator["pymupdf.Document"]:
     import pymupdf
 
     with pymupdf.open(stream=content, filetype="pdf") as doc:
         if doc.needs_pass:
-            raise ValueError("encrypted")
+            raise PasswordRequired
+        yield doc
+
+
+def _pdf(content: bytes) -> str:
+    with _open_pdf(content) as doc:
         parts = []
         size = 0
         for page in doc:
@@ -109,6 +121,7 @@ class Extraction:
     text: str = ""
     partial: bool = False
     more: bool = False
+    password_required: bool = False
 
 
 def extract(content: bytes, suffix: str) -> Extraction:
@@ -174,7 +187,7 @@ def render_pages(
     if suffix == ".pdf":
         import pymupdf
 
-        with pymupdf.open(stream=content, filetype="pdf") as doc:
+        with _open_pdf(content) as doc:
             for number in range(start, len(doc)):
                 page = doc[number]
                 scale = 1500 / max(page.rect.width, page.rect.height, 1)
@@ -237,13 +250,19 @@ if __name__ == "__main__":
         resource.setrlimit(resource.RLIMIT_AS, (1024**3, 1024**3))
         resource.setrlimit(resource.RLIMIT_CPU, (65, 65))
     data = sys.stdin.buffer.read(MAX_BYTES + 1)
-    if len(sys.argv) == 2:
-        native = extract(data, sys.argv[1])
-        result = Extraction(
-            native.text.replace("\x00", " ")[: MAX_CHARS + 1], partial=native.partial
-        )
-    else:
-        result = render_batch(data, sys.argv[1], Path(sys.argv[2]), int(sys.argv[3]))
+    try:
+        if len(sys.argv) == 2:
+            native = extract(data, sys.argv[1])
+            result = Extraction(
+                native.text.replace("\x00", " ")[: MAX_CHARS + 1],
+                partial=native.partial,
+            )
+        else:
+            result = render_batch(
+                data, sys.argv[1], Path(sys.argv[2]), int(sys.argv[3])
+            )
+    except PasswordRequired:
+        result = Extraction(password_required=True)
     sys.stdout.buffer.write(
         json.dumps(asdict(result), ensure_ascii=False).encode("utf-8")
     )
