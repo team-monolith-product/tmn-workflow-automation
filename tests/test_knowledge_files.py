@@ -1,12 +1,15 @@
 import io
 import os
 import zipfile
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier, Event
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
 from app.knowledge import ingest_message_event
+from scripts.backfill_knowledge_files import backfill
 from scripts.index_knowledge_files import PENDING, process
 from service.db import connect
 from service.knowledge.attachments import (
@@ -19,7 +22,7 @@ from service.knowledge.attachments import (
 )
 from service.knowledge.extract_file import extract
 from service.knowledge.ingest import build_thread_row, compute_content_hash, upsert_item
-from service.knowledge.notion import build_page_row, refresh_attachment
+from service.knowledge.notion import build_page_row, refresh_attachment, retrieve_node
 from service.knowledge.register import disable_source, upsert_source
 from service.notion_markdown import page_to_markdown
 
@@ -514,6 +517,65 @@ def test_password_required_stops_scheduled_retries(db, locked_pdf, resume):
     assert row["llm_text"] is None
     assert row["metadata"] == {"file_state": "password_required", "pages": 0}
     luna.responses.create.assert_not_called()
+
+
+def test_parallel_file_batches(db):
+    slack_parent(db, "a.pdf", "b.pdf", "c.pdf", "later.pdf")
+    db.execute(
+        """UPDATE item SET metadata=metadata || '{"retry_at":4102444800}' WHERE title='later.pdf'"""
+    )
+    db.execute(
+        """UPDATE item SET metadata=metadata || '{"file_state":"discover"}' WHERE type='slack_thread'"""
+    )
+    start = Barrier(3, timeout=5)
+    seen = []
+
+    def run(notion, luna, item):
+        seen.append((item["id"], item["indexed_at"]))
+        if len(seen) <= 3:
+            start.wait()
+        db.execute(
+            """
+            UPDATE item SET indexed_at=clock_timestamp(),
+                metadata=CASE WHEN title='a.pdf' AND metadata->>'file_state'='extract'
+                    THEN '{"file_state":"luna"}'::jsonb ELSE '{}'::jsonb END
+            WHERE id=%s
+            """,
+            (item["id"],),
+        )
+        return True
+
+    with patch("scripts.backfill_knowledge_files.run_item", side_effect=run), patch(
+        "scripts.backfill_knowledge_files.WORKERS",
+        {("slack", True): 1, ("slack", False): 2},
+    ):
+        backfill(db, Mock(), Mock())
+    assert len(seen) == 5
+    assert len(set(seen)) == 5
+    assert next_job(db) is None
+
+
+def test_notion_concurrent_read_expires_on_completion():
+    entered, joined = Event(), Event()
+
+    class Pending(Future):
+        def result(self, timeout=None):
+            joined.set()
+            return super().result(timeout=5)
+
+    def get(node_id):
+        entered.set()
+        assert joined.wait(5)
+        return {"id": node_id}
+
+    with ThreadPoolExecutor(2) as pool, patch(
+        "service.knowledge.notion.Future", Pending
+    ):
+        first = pool.submit(retrieve_node, get, "page")
+        assert entered.wait(5)
+        second = pool.submit(retrieve_node, get, "page")
+        assert first.result(timeout=5) is second.result(timeout=5)
+    assert retrieve_node(get, "page") is not first.result()
 
 
 def test_file_backoff_survives_sibling_batches_and_parent_edits(db):
