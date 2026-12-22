@@ -11,7 +11,7 @@ from scripts.index_knowledge_files import PENDING, process
 from service.db import connect
 from service.knowledge.attachments import (
     Attachment,
-    current_notion_files,
+    Reading,
     download,
     notion_files,
     read_file,
@@ -19,7 +19,7 @@ from service.knowledge.attachments import (
 )
 from service.knowledge.extract_file import extract
 from service.knowledge.ingest import build_thread_row, compute_content_hash, upsert_item
-from service.knowledge.notion import build_page_row
+from service.knowledge.notion import build_page_row, refresh_attachment
 from service.knowledge.register import disable_source, upsert_source
 from service.notion_markdown import page_to_markdown
 
@@ -90,18 +90,12 @@ def test_notion_nested_block_and_property():
         "회의록.pdf",
         "report.txt",
     ]
-    client.pages.retrieve.return_value = {"properties": {}}
     client.blocks.retrieve.return_value = dict(block, archived=True)
     assert (
-        current_notion_files(
-            client,
-            {
-                "raw": page,
-                "external_id": "page",
-                "metadata": {"file_blocks": ["block"]},
-            },
+        refresh_attachment(
+            client, {"id": "page"}, notion_files({}, captured)[0].key, "block"
         )
-        == []
+        is None
     )
 
 
@@ -126,17 +120,19 @@ def test_file_failure_does_not_drop_sibling(monkeypatch):
         response.status_code = 200
         response.headers = {}
         response.iter_content.return_value = ["기술협상".encode()]
+        with pytest.raises(ValueError, match="invalid"):
+            read_file(
+                Attachment("bad.txt", "https://example.com"), None, check_active=Mock()
+            )
         results = [
-            read_file(file)
+            read_file(file, None, check_active=Mock())
             for file in [
-                Attachment("bad.txt", "https://example.com"),
                 *slack_files([{"files": [SLACK_FILE]}]),
                 Attachment("movie.mp4", ""),
             ]
         ]
-    assert results[1].raw_text == "기술협상"
+    assert results[0].raw_text == "기술협상"
     assert [result.state for result in results] == [
-        "ValueError",
         "indexed",
         "name_only",
     ]
@@ -262,7 +258,7 @@ def test_parent_lifecycle_and_stale_job(db):
 
 
 def test_notion_property_retry_and_disabled_root(db):
-    source = upsert_source(db, "notion", "root", "회의록")
+    source = upsert_source(db, "notion", "page", "회의록")
     page = {
         "id": "page",
         "url": "https://www.notion.so/page",
@@ -270,7 +266,7 @@ def test_notion_property_retry_and_disabled_root(db):
         "last_edited_time": "2026-01-01T00:00:00Z",
         "properties": {"자료": {"files": [NOTION_FILE]}},
     }
-    row = build_page_row(source, page, "", 900, {}, file_blocks=[])
+    row = build_page_row(source, page, "", 900, {})
     assert "signature" not in row["raw"]
     upsert_item(db, row)
     client = Mock()
@@ -278,9 +274,7 @@ def test_notion_property_retry_and_disabled_root(db):
     with patch("service.knowledge.attachments.download", side_effect=ValueError):
         assert process(db, client, db.execute(PENDING, {"luna": False}).fetchone())
     assert db.execute(PENDING, {"luna": False}).fetchone() is None
-    db.execute(
-        "UPDATE item SET metadata = jsonb_set(metadata,'{file_index,retry_at}', '0')"
-    )
+    db.execute("UPDATE item SET metadata = jsonb_set(metadata,'{retry_at}', '0')")
     with patch(
         "service.knowledge.attachments.download", return_value="현장 면담".encode()
     ):
@@ -291,8 +285,8 @@ def test_notion_property_retry_and_disabled_root(db):
     assert "signature" not in str(child)
     assert child["url"] == page["url"]
     assert client.pages.retrieve.call_count == 2
-    disable_source(db, "notion", "root")
-    upsert_source(db, "notion", "root", "회의록")
+    disable_source(db, "notion", "page")
+    upsert_source(db, "notion", "page", "회의록")
     assert db.execute(PENDING, {"luna": False}).fetchone() is None
     assert (
         db.execute("SELECT raw_text FROM item").fetchone()["raw_text"]
@@ -367,12 +361,12 @@ def test_file_text_layers_and_late_luna(db):
         )
         assert db.execute(PENDING, {"luna": True}).fetchone() is None
         upsert_item(db, row)
-        assert process(db, Mock(), db.execute(PENDING, {"luna": True}).fetchone(), luna)
+        assert db.execute(PENDING, {"luna": True}).fetchone() is None
         message["files"][0]["name"] = "수정.pdf"
         upsert_item(
             db, build_thread_row(source, "C", [message], "team.slack.com", 900, {})
         )
-        assert process(db, Mock(), db.execute(PENDING, {"luna": True}).fetchone(), luna)
+        assert db.execute(PENDING, {"luna": True}).fetchone() is None
         renamed = db.execute("SELECT * FROM item WHERE type='file'").fetchone()
         assert renamed["title"] == "수정.pdf"
         assert renamed["llm_text"] == child["llm_text"]
@@ -426,10 +420,10 @@ def test_incomplete_luna_preserves_native_and_office_image():
     with patch(
         "service.knowledge.attachments.download", return_value=output.getvalue()
     ):
-        result = read_file(Attachment("a.docx", ""), client)
+        result = read_file(Attachment("a.docx", ""), client, check_active=Mock())
     assert result.raw_text == "원문"
     assert result.llm_text is None
-    assert result.luna_state == "ValueError"
+    assert result.error == "ValueError"
     client.responses.create.assert_called_once()
 
 
@@ -462,7 +456,169 @@ def test_luna_resumes_after_batch_and_failure(db):
             if n == 6:
                 assert db.execute(PENDING, {"luna": True}).fetchone() is None
                 db.execute(
-                    "UPDATE item SET metadata=jsonb_set(metadata,'{file_index,retry_at}','0') WHERE type='slack_thread'"
+                    "UPDATE item SET metadata=jsonb_set(metadata,'{retry_at}','0') WHERE type='file'"
                 )
     assert luna.responses.create.call_count == 8
     assert db.execute(PENDING, {"luna": True}).fetchone() is None
+
+
+def slack_parent(db, *names):
+    source = upsert_source(db, "slack", "C", "공개")
+    message = {
+        "ts": "1.0",
+        "files": [dict(SLACK_FILE, id=name, name=name) for name in names],
+    }
+    row = build_thread_row(source, "C", [message], "team.slack.com", 900, {})
+    upsert_item(db, row)
+    return row
+
+
+def next_job(db):
+    return db.execute(PENDING, {"luna": True}).fetchone()
+
+
+def test_file_backoff_survives_sibling_batches_and_parent_edits(db):
+    row = slack_parent(db, "broken.pdf", "long.pdf")
+    attempts = []
+
+    def read(file, client, *, check_active, previous):
+        check_active()
+        if file.name == "broken.pdf":
+            attempts.append(file.name)
+            raise ValueError("broken")
+        pages = (previous.pages if previous else 0) + 5
+        return Reading("luna" if pages < 30 else "indexed", "original", "ocr", pages)
+
+    with patch("scripts.index_knowledge_files.read_file", side_effect=read):
+        while job := next_job(db):
+            assert process(db, Mock(), job, Mock())
+            assert len(attempts) <= 1
+        assert attempts == ["broken.pdf"]
+        for n in range(2, 5):
+            upsert_item(db, row)
+            assert next_job(db) is None
+            db.execute(
+                "UPDATE item SET metadata=metadata-'retry_at' WHERE title='broken.pdf'"
+            )
+            assert process(db, Mock(), next_job(db), Mock())
+            assert len(attempts) == n
+        upsert_item(db, row)
+        assert next_job(db) is None
+        assert (
+            db.execute(
+                "SELECT metadata->>'state' AS state FROM item WHERE title='broken.pdf'"
+            ).fetchone()["state"]
+            == "failed"
+        )
+
+
+@pytest.mark.parametrize("event", ["reply", "disable", "remove"])
+def test_mid_read_parent_change(db, event):
+    import pymupdf
+
+    with pymupdf.open() as doc:
+        for i in range(2):
+            doc.new_page().insert_text((30, 50), f"Page {i}")
+        pdf = doc.tobytes()
+    row = slack_parent(db, "a.pdf", "b.pdf")
+    jobs = db.execute(PENDING, {"luna": True}).fetchall()
+    luna = Mock()
+
+    def response(**kwargs):
+        if luna.responses.create.call_count == 1:
+            if event == "disable":
+                disable_source(db, "slack", "C")
+            elif event == "remove":
+                slack_parent(db)
+            else:
+                upsert_item(
+                    db,
+                    dict(
+                        row,
+                        raw_text="reply",
+                        content_hash=compute_content_hash("reply"),
+                    ),
+                )
+        return Mock(status="completed", output=[], output_text="text")
+
+    luna.responses.create.side_effect = response
+    with patch("service.knowledge.attachments.download", return_value=pdf) as get:
+        for job in jobs:
+            assert process(db, Mock(), job, luna) == (event == "reply")
+        assert get.call_count == (2 if event == "reply" else 1)
+        assert luna.responses.create.call_count == (4 if event == "reply" else 1)
+        assert next_job(db) is None
+
+
+@pytest.mark.parametrize("event", ["moved", "replaced", "new_root", "nested"])
+def test_notion_refresh_checks_ownership_and_version(db, event):
+    source = upsert_source(db, "notion", "page", "회의록")
+    page = {
+        "id": "page",
+        "url": "https://www.notion.so/page",
+        "created_time": "2026-01-01T00:00:00Z",
+        "last_edited_time": "2026-01-01T00:00:00Z",
+        "properties": {},
+    }
+    block = {
+        "id": "b",
+        "type": "file",
+        "file": NOTION_FILE,
+        "parent": {"type": "block_id", "block_id": "toggle"},
+    }
+    upsert_item(
+        db, build_page_row(source, page, "", 900, {}, files=notion_files(page, [block]))
+    )
+    client = Mock()
+    if event == "new_root":
+        page["parent"] = {"type": "page_id", "page_id": "other"}
+    client.pages.retrieve.side_effect = lambda page_id: (
+        page if page_id == "page" else {"id": page_id}
+    )
+    if event == "replaced":
+        block["file"] = dict(
+            NOTION_FILE, file={"url": "https://a.amazonaws.com/replaced.txt"}
+        )
+    toggle = {
+        "id": "toggle",
+        "parent": {
+            "type": "page_id",
+            "page_id": "other" if event == "moved" else "page",
+        },
+    }
+    client.blocks.retrieve.side_effect = [block, toggle]
+    with patch("service.knowledge.attachments.download", return_value=b"ok") as get:
+        assert process(db, client, next_job(db))
+        assert get.call_count == int(event == "nested")
+        assert bool(db.execute("SELECT id FROM item WHERE type='file'").fetchone()) == (
+            event == "nested"
+        )
+
+
+def test_pptx_nested_group_text():
+    from pptx import Presentation
+    from pptx.util import Inches
+
+    doc = Presentation()
+    slide = doc.slides.add_slide(doc.slide_layouts[6])
+    group = slide.shapes.add_group_shape().shapes.add_group_shape()
+    group.shapes.add_textbox(Inches(1), Inches(1), Inches(2), Inches(2)).text = (
+        "KERIS 기술협상장소"
+    )
+    out = io.BytesIO()
+    doc.save(out)
+    assert "KERIS 기술협상장소" in extract(out.getvalue(), ".pptx")
+
+
+def test_resubscribe_discovers_files_once(db):
+    slack_parent(db, "old.txt")
+    disable_source(db, "slack", "C")
+    upsert_source(db, "slack", "C", "공개")
+    assert process(db, Mock(), next_job(db))
+    with patch("service.knowledge.attachments.download", return_value=b"old text"):
+        assert process(db, Mock(), next_job(db))
+    assert next_job(db) is None
+    assert (
+        db.execute("SELECT raw_text FROM item WHERE type='file'").fetchone()["raw_text"]
+        == "old text"
+    )

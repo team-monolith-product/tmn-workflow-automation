@@ -21,7 +21,7 @@ from typing import Any
 from cachetools import TTLCache, cached
 from notion_client import Client
 
-from service.knowledge.attachments import notion_files
+from service.knowledge.attachments import Attachment, notion_files
 from service.knowledge.ingest import compute_content_hash
 
 # 노션이 페이지 제목을 담는 프로퍼티는 타입이 "title"인 것 하나뿐이고 이름은
@@ -238,7 +238,7 @@ def build_page_row(
     markdown: str,
     distill_delay_seconds: int,
     user_emails: dict[str, str],
-    file_blocks: list[dict[str, Any]] | None = None,
+    files: list[Attachment] | None = None,
 ) -> dict[str, Any]:
     """노션 페이지를 item 행으로 정규화합니다.
 
@@ -271,7 +271,7 @@ def build_page_row(
 
     return {
         "type": "notion_page",
-        "file_keys": [file.key for file in notion_files(page, file_blocks or [])],
+        "files": files if files is not None else notion_files(page, []),
         "data_source_id": data_source_id,
         "external_id": page["id"],
         "url": page["url"],
@@ -284,11 +284,6 @@ def build_page_row(
         "metadata": json.dumps(
             {
                 "parent": page.get("parent", {}),
-                **(
-                    {"file_blocks": [block["id"] for block in file_blocks]}
-                    if file_blocks is not None
-                    else {}
-                ),
                 "last_edited_by": author_of(
                     page.get("last_edited_by", {}), user_emails
                 ),
@@ -300,3 +295,26 @@ def build_page_row(
         "distill_state": "pending",
         "distill_after": last_edited + timedelta(seconds=distill_delay_seconds),
     }
+
+
+def refresh_attachment(
+    client: Client, page: dict[str, Any], key: str, block_id: str | None
+) -> Attachment | None:
+    if block_id is None:
+        files = notion_files(page, [])
+    else:
+        block = client.blocks.retrieve(block_id)
+        node = block
+        seen = set()
+        while True:
+            if node["id"] in seen or node.get("archived") or node.get("in_trash"):
+                return None
+            seen.add(node["id"])
+            parent = parent_ref(node)
+            if parent == ("page_id", page["id"]):
+                break
+            if parent is None or parent[0] != "block_id":
+                return None
+            node = client.blocks.retrieve(parent[1])
+        files = notion_files({}, [block])
+    return next((file for file in files if file.key == key), None)

@@ -3,6 +3,7 @@ import sys
 import zipfile
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 MAX_BYTES = 100 * 1024 * 1024
 MAX_CHARS = 500_000
@@ -38,6 +39,19 @@ def _check_archive(archive: zipfile.ZipFile) -> None:
         raise ValueError("archive limit")
 
 
+def _slide_text(shapes: Any) -> Iterator[str]:
+    from pptx.enum.shapes import MSO_SHAPE_TYPE
+
+    for shape in shapes:
+        if shape.shape_type == MSO_SHAPE_TYPE.GROUP:
+            yield from _slide_text(shape.shapes)
+        elif shape.has_text_frame:
+            yield shape.text
+        elif shape.has_table:
+            for row in shape.table.rows:
+                yield "\t".join(cell.text for cell in row.cells)
+
+
 def _office(content: bytes, suffix: str) -> str:
     if suffix == ".docx":
         from docx import Document
@@ -57,14 +71,7 @@ def _office(content: bytes, suffix: str) -> str:
         parts = []
         for i, slide in enumerate(Presentation(io.BytesIO(content)).slides, 1):
             parts.append(f"[슬라이드 {i}]")
-            for shape in slide.shapes:
-                if shape.has_text_frame:
-                    parts.append(shape.text)
-                if shape.has_table:
-                    parts.extend(
-                        "\t".join(cell.text for cell in row.cells)
-                        for row in shape.table.rows
-                    )
+            parts.extend(_slide_text(slide.shapes))
             if slide.has_notes_slide and slide.notes_slide.notes_text_frame:
                 parts.append(slide.notes_slide.notes_text_frame.text)
         return "\n".join(parts)

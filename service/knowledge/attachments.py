@@ -3,6 +3,7 @@ import hashlib
 import os
 import subprocess
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -10,11 +11,9 @@ from typing import Any
 from urllib.parse import unquote, urlsplit
 
 import requests
-from notion_client import Client
 from openai import OpenAI, OpenAIError
 
 from service.knowledge.extract_file import MAX_BYTES, MAX_CHARS, SUPPORTED, TEXT
-from service.notion_markdown import page_to_markdown
 
 
 @dataclass(frozen=True)
@@ -24,11 +23,15 @@ class Attachment:
     slack: bool = False
     file_id: str = ""
     permalink: str = ""
+    block_id: str | None = None
 
     @property
     def key(self) -> str:
         return (
-            self.file_id or hashlib.sha256(urlsplit(self.url).path.encode()).hexdigest()
+            self.file_id
+            or hashlib.sha256(
+                f"{self.block_id or ''}:{urlsplit(self.url).path}".encode()
+            ).hexdigest()
         )
 
 
@@ -56,40 +59,24 @@ def notion_files(
     page: dict[str, Any], blocks: list[dict[str, Any]]
 ) -> list[Attachment]:
     contents = [
-        file
+        (file, None)
         for prop in page.get("properties", {}).values()
         for file in prop.get("files", [])
     ]
     contents.extend(
-        block[block["type"]]
+        (block[block["type"]], block["id"])
         for block in blocks
         if not block.get("archived") and not block.get("in_trash")
     )
     files = {}
-    for content in contents:
+    for content, block_id in contents:
         if content.get("type") != "file":
             continue
         url = content["file"]["url"]
         name = content.get("name") or unquote(Path(urlsplit(url).path).name)
-        file = Attachment(name, url)
+        file = Attachment(name, url, block_id=block_id)
         files[file.key] = file
     return list(files.values())
-
-
-def current_notion_files(client: Client, item: dict[str, Any]) -> list[Attachment]:
-    page_id = item["external_id"]
-    page = item["raw"]
-    if any(prop.get("files") for prop in page.get("properties", {}).values()):
-        page = client.pages.retrieve(page_id)
-        if page.get("archived") or page.get("in_trash"):
-            return []
-    block_ids = item["metadata"].get("file_blocks")
-    if block_ids is None:
-        blocks = []
-        page_to_markdown(client, page_id, file_blocks=blocks)
-    else:
-        blocks = [client.blocks.retrieve(block_id) for block_id in block_ids]
-    return notion_files(page, blocks)
 
 
 def download(file: Attachment) -> bytes:
@@ -137,8 +124,8 @@ class Reading:
     state: str
     raw_text: str = ""
     llm_text: str | None = None
-    luna_state: str | None = None
     pages: int = 0
+    error: str | None = None
 
 
 def parse(data: bytes, suffix: str, *args: str) -> bytes:
@@ -157,8 +144,9 @@ def parse(data: bytes, suffix: str, *args: str) -> bytes:
     ).stdout
 
 
-def transcribe(client: OpenAI, path: Path) -> str:
+def transcribe(client: OpenAI, path: Path, check_active: Callable[[], None]) -> str:
     image = base64.b64encode(path.read_bytes()).decode("ascii")
+    check_active()
     result = client.responses.create(
         model=MODEL,
         store=False,
@@ -195,49 +183,60 @@ def transcribe(client: OpenAI, path: Path) -> str:
 
 def read_file(
     file: Attachment,
-    client: OpenAI | None = None,
+    client: OpenAI | None,
     *,
-    pages: int = 0,
-    previous: str | None = None,
+    check_active: Callable[[], None],
+    previous: Reading | None = None,
 ) -> Reading:
     suffix = Path(file.name).suffix.lower()
     if suffix not in SUPPORTED:
         return Reading("name_only")
+    check_active()
     try:
         data = download(file)
     except OverflowError:
         return Reading("too_large")
-    except (requests.RequestException, ValueError) as error:
-        return Reading(type(error).__name__)
-    try:
-        text = parse(data, suffix).decode("utf-8").strip()
-    except subprocess.TimeoutExpired:
-        return Reading("timeout")
-    except subprocess.CalledProcessError:
-        return Reading("parse_error")
-    state = "truncated" if len(text) > MAX_CHARS else ("indexed" if text else "empty")
-    text = text[:MAX_CHARS]
+    text = (
+        previous.raw_text if previous else parse(data, suffix).decode("utf-8").strip()
+    )
+    truncated = len(text) > MAX_CHARS
+    text = text[: MAX_CHARS + 1]
     if suffix in TEXT or suffix == ".hwp":
-        return Reading(state, text)
+        return Reading(
+            "truncated" if truncated else "indexed" if text else "empty",
+            text[:MAX_CHARS],
+        )
     if client is None:
-        return Reading(state, text, luna_state="pending")
-    parts = [previous] if previous else []
-    size = len(previous or "")
+        return Reading("luna", text[:MAX_CHARS])
+    pages = previous.pages if previous else 0
+    parts = [previous.llm_text] if previous and previous.llm_text else []
+    size = len(parts[0]) if parts else 0
     try:
         with TemporaryDirectory() as folder:
             parse(data, suffix, folder, str(pages))
-            status = "pending" if (Path(folder) / "more").exists() else "done"
+            more = (Path(folder) / "more").exists()
             for path in sorted(Path(folder).glob("*.png")):
-                part = transcribe(client, path)
+                part = transcribe(client, path, check_active)
                 pages += 1
                 if part:
                     size += len(part) + bool(parts)
                     parts.append(part)
                 if size > MAX_CHARS:
-                    status = "truncated"
+                    truncated = True
+                    more = False
                     break
     except (OpenAIError, subprocess.SubprocessError, ValueError) as error:
         return Reading(
-            state, text, "\n".join(parts) or None, type(error).__name__, pages
+            "luna",
+            text[:MAX_CHARS],
+            "\n".join(parts) or None,
+            pages,
+            type(error).__name__,
         )
-    return Reading(state, text, "\n".join(parts)[:MAX_CHARS], status, pages)
+    if more:
+        state = "luna"
+    elif truncated:
+        state = "truncated"
+    else:
+        state = "indexed" if text or parts else "empty"
+    return Reading(state, text[:MAX_CHARS], "\n".join(parts)[:MAX_CHARS], pages)

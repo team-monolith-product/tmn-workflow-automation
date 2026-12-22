@@ -18,67 +18,73 @@ from service.knowledge.attachments import (
     MODEL,
     Attachment,
     Reading,
-    current_notion_files,
+    notion_files,
     read_file,
     slack_files,
 )
-from service.knowledge.ingest import compute_content_hash
+from service.knowledge.ingest import compute_content_hash, sync_files
+from service.knowledge.notion import build_fetch_node, refresh_attachment
+from service.knowledge.notion_events import resolve_root
+from service.notion_markdown import page_to_markdown
 from service.notion_transport import get_notion_client
 
 PENDING = """
-SELECT i.id, i.data_source_id, i.external_id, i.indexed_at, i.metadata, i.raw, d.source
+SELECT i.id, i.indexed_at
 FROM item i JOIN data_source d ON d.id = i.data_source_id
-WHERE d.enabled AND d.source IN ('slack', 'notion')
-  AND (i.type = 'notion_page' OR (i.type = 'slack_thread' AND i.raw @? '$[*].files[*]'))
-  AND (NOT i.metadata ? 'file_index'
-       OR i.metadata->'file_index' ? 'retry_at'
-       OR i.metadata->'file_index' ? 'needs_luna')
-  AND (NOT i.metadata ? 'file_index'
-       OR (i.metadata #>> '{file_index,retry_at}')::bigint <= extract(epoch FROM now())
-       OR (%(luna)s AND i.metadata->'file_index' ? 'needs_luna'))
-ORDER BY i.indexed_at DESC, i.id DESC
-LIMIT 30
+WHERE d.enabled AND i.metadata ? 'file_job'
+  AND (%(luna)s OR i.metadata->>'file_job' <> 'luna')
+  AND COALESCE((i.metadata->>'retry_at')::bigint, 0) <= extract(epoch FROM now())
+ORDER BY i.indexed_at, i.id LIMIT 30
 """
 
-SAVE_FILE = """
-INSERT INTO item (type, parent_id, data_source_id, external_id, url, title, author,
-    source_created_at, source_updated_at, raw, raw_text, llm_text, metadata, content_hash, distill_state)
-SELECT 'file', id, data_source_id, %(external_id)s, COALESCE(NULLIF(%(url)s,''), url),
-    %(name)s, author, source_created_at, source_updated_at, %(raw)s, %(text)s,
-    %(llm)s, %(metadata)s, %(hash)s, 'skipped'
-FROM item WHERE id = %(parent)s
-ON CONFLICT (data_source_id, external_id) DO UPDATE SET
-    url = EXCLUDED.url, title = EXCLUDED.title, source_updated_at = EXCLUDED.source_updated_at,
-    raw = EXCLUDED.raw, raw_text = EXCLUDED.raw_text, llm_text = EXCLUDED.llm_text,
-    metadata = EXCLUDED.metadata, content_hash = EXCLUDED.content_hash, indexed_at = clock_timestamp()
+ACTIVE = """
+FROM item i JOIN data_source d ON d.id = i.data_source_id
+WHERE i.id = %(id)s AND i.indexed_at = %(indexed_at)s AND d.enabled
+  AND i.metadata ? 'file_job'
 """
-FINISHED = {"indexed", "empty", "truncated", "name_only", "too_large"}
 
 
-def save_file(
-    conn: psycopg.Connection, parent: int, file: Attachment, result: Reading
-) -> None:
-    metadata = {
-        "state": (
-            "indexed" if result.llm_text and result.state == "empty" else result.state
-        )
-    }
-    if result.luna_state:
-        metadata.update(luna_state=result.luna_state, model=MODEL, pages=result.pages)
-    conn.execute(
-        SAVE_FILE,
-        {
-            "parent": parent,
-            "external_id": f"file:{parent}:{file.key}",
-            "url": file.permalink,
-            "name": file.name,
-            "raw": Jsonb({"key": file.key, "name": file.name}),
-            "text": result.raw_text,
-            "llm": result.llm_text,
-            "hash": compute_content_hash(result.raw_text),
-            "metadata": Jsonb(metadata),
-        },
-    )
+class Cancelled(Exception):
+    pass
+
+
+def load_page(client: Client, page_id: str, root_id: str) -> dict[str, Any] | None:
+    page = client.pages.retrieve(page_id)
+    if page.get("archived") or page.get("in_trash"):
+        return None
+    cache = {}
+    root = resolve_root(page, build_fetch_node(client, cache), cache)
+    if root is None:
+        raise ValueError("unresolved root")
+    return page if root["id"] == root_id else None
+
+
+def discover(client: Client, row: dict[str, Any]) -> list[Attachment]:
+    if row["source"] == "slack":
+        return slack_files(row["raw"])
+    page = load_page(client, row["external_id"], row["root_id"])
+    if page is None:
+        return []
+    blocks = []
+    page_to_markdown(client, page["id"], file_blocks=blocks)
+    return notion_files(page, blocks)
+
+
+def resolve_file(
+    conn: psycopg.Connection, client: Client, row: dict[str, Any]
+) -> Attachment | None:
+    parent = conn.execute(
+        "SELECT external_id, raw FROM item WHERE id = %s", (row["parent_id"],)
+    ).fetchone()
+    if parent is None:
+        raise Cancelled
+    key = row["raw"]["key"]
+    if row["source"] == "slack":
+        return next((f for f in slack_files(parent["raw"]) if f.key == key), None)
+    page = load_page(client, parent["external_id"], row["root_id"])
+    if page is None:
+        return None
+    return refresh_attachment(client, page, key, row["raw"].get("block_id"))
 
 
 def process(
@@ -87,116 +93,87 @@ def process(
     item: dict[str, Any],
     luna: OpenAI | None = None,
 ) -> bool:
-    params = {
-        "id": item["id"],
-        "source_id": item["data_source_id"],
-        "version": item["indexed_at"],
-    }
-    if not conn.execute(
-        """
-        SELECT 1 FROM item i JOIN data_source d ON i.data_source_id=d.id
-        WHERE i.id=%(id)s AND i.indexed_at=%(version)s AND d.enabled
-        """,
-        params,
-    ).fetchone():
+    row = conn.execute(
+        "SELECT i.*, d.source, d.external_id AS root_id " + ACTIVE, item
+    ).fetchone()
+    if row is None:
         return False
-    index: dict[str, Any] = {}
-    previous = item["metadata"].get("file_index", {})
-    existing = {
-        row["key"]: row
-        for row in conn.execute(
-            """SELECT raw->>'key' AS key, title, metadata,
-                  CASE WHEN metadata->>'luna_state' NOT IN ('done','truncated') THEN llm_text END AS partial
-              FROM item WHERE parent_id=%s""",
-            (item["id"],),
-        )
-    }
-    failed = False
+
+    def check_active() -> None:
+        if not conn.execute("SELECT 1 " + ACTIVE, item).fetchone():
+            raise Cancelled
+
+    metadata = row["metadata"]
+    job = metadata.pop("file_job")
+    attempt = metadata.pop("attempt", 0)
+    metadata.pop("retry_at", None)
+    metadata.pop("error", None)
+    result = None
     files = None
+    error = None
     try:
-        files = (
-            slack_files(item["raw"])
-            if item["source"] == "slack"
-            else current_notion_files(client, item)
-        )
-    except Exception as error:
-        index["error"] = type(error).__name__
-        failed = True
-    updates = []
-    renames = []
-    for file in files or []:
-        old = existing.get(file.key)
-        if old and old["metadata"]["state"] in FINISHED:
-            if old["title"] != file.name:
-                renames.append(file)
-            status = old["metadata"].get("luna_state")
-            if status in {None, "done", "truncated"}:
-                continue
-            if luna is None:
-                index["needs_luna"] = True
-                continue
-        result = read_file(
-            file,
-            luna,
-            pages=old["metadata"].get("pages", 0) if old else 0,
-            previous=old["partial"] if old else None,
-        )
-        if result.luna_state == "pending":
-            index["needs_luna"] = True
-        if result.state not in FINISHED or result.luna_state not in {
-            None,
-            "done",
-            "truncated",
-            "pending",
-        }:
-            failed = True
-            if (
-                old
-                and old["metadata"]["state"] in FINISHED
-                and result.state not in FINISHED
-            ):
-                continue
-        updates.append((file, result))
-    if failed:
-        attempt = previous.get("attempt", 0) + 1
-        index["attempt"] = attempt
+        if job == "discover":
+            files = discover(client, row)
+        else:
+            file = resolve_file(conn, client, row)
+            if file is None:
+                return bool(
+                    conn.execute(
+                        "DELETE FROM item WHERE id=%(id)s AND indexed_at=%(indexed_at)s",
+                        item,
+                    ).rowcount
+                )
+            previous = (
+                Reading("luna", row["raw_text"], row["llm_text"], metadata["pages"])
+                if job == "luna"
+                else None
+            )
+            result = read_file(file, luna, check_active=check_active, previous=previous)
+            metadata.update(state=result.state, pages=result.pages)
+            if result.state == "luna":
+                metadata["file_job"] = "luna"
+            if result.pages:
+                metadata["model"] = MODEL
+            error = result.error
+    except Cancelled:
+        return False
+    except Exception as exc:
+        error = type(exc).__name__
+        metadata["file_job"] = job
+
+    if error:
+        attempt += 1
+        metadata.update(error=error, attempt=attempt)
         if attempt < 4:
-            index["retry_at"] = int(time.time()) + 60 * 10**attempt
-        print(
-            f"첨부파일 색인 실패 item={item['id']} attempt={attempt} error={index.get('error', 'file')}"
-        )
+            metadata["retry_at"] = int(time.time()) + 60 * 10**attempt
+        else:
+            metadata.pop("file_job", None)
+            metadata["state"] = "failed"
+        print(f"첨부파일 색인 실패 item={item['id']} attempt={attempt} error={error}")
+
     with conn.transaction():
-        active = conn.execute(
-            "SELECT id FROM data_source WHERE id=%(source_id)s AND enabled FOR SHARE",
-            params,
-        ).fetchone()
-        if (
-            not active
-            or not conn.execute(
-                """
-            UPDATE item SET metadata=jsonb_set(metadata,'{file_index}',%(index)s)
-            WHERE id=%(id)s AND indexed_at=%(version)s AND data_source_id=%(source_id)s
-            """,
-                {**params, "index": Jsonb(index)},
-            ).rowcount
-        ):
+        if not conn.execute(
+            "SELECT 1 " + ACTIVE + " FOR SHARE OF d FOR UPDATE OF i", item
+        ).fetchone():
             return False
-        if files is not None:
-            conn.execute(
-                "DELETE FROM item WHERE parent_id=%s AND NOT (raw->>'key'=ANY(%s::text[]))",
-                (item["id"], [file.key for file in files]),
-            )
-        for file in renames:
+        if result is not None:
             conn.execute(
                 """
-                UPDATE item SET title=%(name)s, raw=jsonb_set(raw,'{name}',to_jsonb(%(name)s::text)),
-                    indexed_at=clock_timestamp()
-                WHERE parent_id=%(id)s AND raw->>'key'=%(key)s
-                """,
-                {"name": file.name, "id": item["id"], "key": file.key},
+                UPDATE item SET raw_text=%s,llm_text=%s,content_hash=%s WHERE id=%s
+            """,
+                (
+                    result.raw_text,
+                    result.llm_text,
+                    compute_content_hash(result.raw_text),
+                    item["id"],
+                ),
             )
-        for file, result in updates:
-            save_file(conn, item["id"], file, result)
+        if files is not None:
+            sync_files(conn, item["id"], files)
+        conn.execute(
+            "UPDATE item SET metadata=%s,indexed_at=clock_timestamp() WHERE id=%s",
+            (Jsonb(metadata), item["id"]),
+        )
     return True
 
 
@@ -212,7 +189,7 @@ def main(*, dry_run: bool = False) -> None:
             "SELECT pg_try_advisory_lock(hashtext('index_knowledge_files')) AS locked"
         ).fetchone()["locked"]:
             return
-        luna = OpenAI(timeout=90, max_retries=1) if enabled else None
+        luna = OpenAI(timeout=90, max_retries=0) if enabled else None
         notion = get_notion_client()
         while time.monotonic() < deadline:
             items = conn.execute(PENDING, {"luna": enabled}).fetchall()

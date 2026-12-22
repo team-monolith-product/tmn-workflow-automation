@@ -98,13 +98,14 @@ def disable_source(
     ).fetchone()
     if row and source in {"slack", "notion"}:
         conn.execute(
-            "DELETE FROM item WHERE data_source_id = %s AND type = 'file'", (row["id"],)
+            """
+            UPDATE item SET metadata = metadata || '{"file_job":"discover"}'::jsonb,
+                indexed_at = clock_timestamp()
+            WHERE data_source_id = %s AND id IN (SELECT parent_id FROM item WHERE type = 'file' AND data_source_id = %s)
+            """,
+            (row["id"], row["id"]),
         )
         conn.execute(
-            """
-            UPDATE item SET metadata = metadata - 'file_index', indexed_at = clock_timestamp()
-            WHERE data_source_id = %s AND metadata ? 'file_index'
-            """,
-            (row["id"],),
+            "DELETE FROM item WHERE data_source_id = %s AND type = 'file'", (row["id"],)
         )
     return row["id"] if row else None

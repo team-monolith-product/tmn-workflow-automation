@@ -7,7 +7,10 @@ UPDATE item i
 SET type = CASE d.source
     WHEN 'slack' THEN 'slack_thread'
     WHEN 'notion' THEN 'notion_page'
-    ELSE d.source END
+    ELSE d.source END,
+    metadata = CASE WHEN d.source = 'notion'
+        OR (d.source = 'slack' AND i.raw @? '$[*].files[*]')
+        THEN i.metadata || '{"file_job":"discover"}'::jsonb ELSE i.metadata END
 FROM data_source d WHERE i.data_source_id = d.id;
 
 ALTER TABLE item
@@ -21,10 +24,7 @@ ALTER TABLE item
     );
 
 CREATE INDEX item_parent_idx ON item (parent_id) WHERE parent_id IS NOT NULL;
-CREATE INDEX item_file_queue ON item (indexed_at DESC, id DESC)
-    WHERE (type = 'notion_page' OR (type = 'slack_thread' AND raw @? '$[*].files[*]'))
-      AND (NOT metadata ? 'file_index' OR metadata->'file_index' ? 'retry_at'
-           OR metadata->'file_index' ? 'needs_luna');
+CREATE INDEX item_file_queue ON item (indexed_at, id) WHERE metadata ? 'file_job';
 CREATE INDEX item_title_lower_bigm ON item USING gin (lower(title) gin_bigm_ops);
 CREATE INDEX item_llm_lower_bigm ON item USING gin (lower(llm_text) gin_bigm_ops)
     WHERE llm_text IS NOT NULL;

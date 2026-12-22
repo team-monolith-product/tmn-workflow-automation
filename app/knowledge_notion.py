@@ -94,7 +94,7 @@ def ingest_page(page_id: str) -> str:
                 data_source_id=data_source_id,
                 page=page,
                 markdown=markdown,
-                file_blocks=blocks,
+                files=files,
                 distill_delay_seconds=DISTILL_DELAY_SECONDS,
                 user_emails=fetch_user_emails(notion),
             ),
