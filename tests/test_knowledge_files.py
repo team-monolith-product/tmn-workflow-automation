@@ -474,6 +474,48 @@ def next_job(db):
     return db.execute(PENDING).fetchone()
 
 
+@pytest.fixture
+def locked_pdf():
+    import pymupdf
+
+    with pymupdf.open() as doc:
+        doc.new_page().insert_text((40, 50), "protected")
+        return doc.tobytes(
+            encryption=pymupdf.PDF_ENCRYPT_AES_256, owner_pw="owner", user_pw="reader"
+        )
+
+
+@pytest.mark.parametrize("resume", [False, True])
+def test_password_required_stops_scheduled_retries(db, locked_pdf, resume):
+    slack_parent(db, "locked.pdf")
+    if resume:
+        db.execute("""
+            UPDATE item SET raw_text='old', llm_text='old',
+                metadata='{"file_state":"luna","pages":5,"model":"previous","partial":true}'
+            WHERE type='file'
+            """)
+    luna = Mock()
+    with patch(
+        "service.knowledge.attachments.download",
+        side_effect=[TimeoutError(), locked_pdf],
+    ):
+        assert process(db, Mock(), next_job(db), luna)
+        assert next_job(db) is None
+        db.execute(
+            "UPDATE item SET metadata=jsonb_set(metadata,'{retry_at}','0') WHERE type='file'"
+        )
+        assert process(db, Mock(), next_job(db), luna)
+    assert next_job(db) is None
+    row = db.execute(
+        "SELECT title, raw_text, llm_text, metadata FROM item WHERE type='file'"
+    ).fetchone()
+    assert row["title"] == "locked.pdf"
+    assert row["raw_text"] == ""
+    assert row["llm_text"] is None
+    assert row["metadata"] == {"file_state": "password_required", "pages": 0}
+    luna.responses.create.assert_not_called()
+
+
 def test_file_backoff_survives_sibling_batches_and_parent_edits(db):
     row = slack_parent(db, "broken.pdf", "long.pdf")
     attempts = []
@@ -621,7 +663,7 @@ def test_resubscribe_discovers_files_once(db):
     )
 
 
-def test_damaged_member_does_not_block_images_in_archive():
+def test_unreadable_members_do_not_block_images_in_archive(locked_pdf):
     from PIL import Image
 
     png = io.BytesIO()
@@ -630,6 +672,7 @@ def test_damaged_member_does_not_block_images_in_archive():
     with zipfile.ZipFile(data, "w") as archive:
         archive.writestr("first.png", png.getvalue())
         archive.writestr("broken.pdf", b"bad")
+        archive.writestr("locked.pdf", locked_pdf)
         archive.writestr("last.png", png.getvalue())
     luna = Mock()
     luna.responses.create.side_effect = [

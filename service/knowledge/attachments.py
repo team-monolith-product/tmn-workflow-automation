@@ -129,7 +129,14 @@ TRANSCRIBE = (
 @dataclass(frozen=True)
 class Reading:
     state: Literal[
-        "luna", "name_only", "too_large", "indexed", "empty", "partial", "truncated"
+        "luna",
+        "name_only",
+        "too_large",
+        "password_required",
+        "indexed",
+        "empty",
+        "partial",
+        "truncated",
     ]
     raw_text: str = ""
     llm_text: str | None = None
@@ -239,6 +246,8 @@ def read_file(
         truncated = previous.truncated
     else:
         native = parse(data, suffix)
+        if native.password_required:
+            return Reading("password_required")
         text = native.text[:MAX_CHARS].strip()
         truncated = len(native.text) > MAX_CHARS
         partial = native.partial
@@ -254,6 +263,8 @@ def read_file(
     try:
         with TemporaryDirectory() as folder:
             batch = parse(data, suffix, folder=Path(folder), start=pages)
+            if batch.password_required:
+                return Reading("password_required")
             partial = partial or batch.partial
             more = batch.more
             for path in sorted(Path(folder).glob("*.png")):

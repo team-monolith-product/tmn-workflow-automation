@@ -128,7 +128,7 @@ def process(
                 )
             previous = Reading.resume(row) if job == "luna" else None
             result = read_file(file, luna, check_active=check_active, previous=previous)
-            metadata.update(result.metadata())
+            metadata = result.metadata()
             error = result.error
     except Cancelled:
         return False
@@ -153,7 +153,8 @@ def process(
         saved = conn.execute(
             """
             UPDATE item SET metadata=%(metadata)s, indexed_at=clock_timestamp(),
-                raw_text=COALESCE(%(text)s,raw_text), llm_text=COALESCE(%(llm)s,llm_text),
+                raw_text=COALESCE(%(text)s,raw_text),
+                llm_text=CASE WHEN %(text)s::text IS NULL THEN llm_text ELSE %(llm)s END,
                 content_hash=COALESCE(%(hash)s,content_hash)
             WHERE id=%(id)s AND indexed_at=%(indexed_at)s
             """,
