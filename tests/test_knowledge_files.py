@@ -506,7 +506,7 @@ def test_file_backoff_survives_sibling_batches_and_parent_edits(db):
         assert next_job(db) is None
         assert (
             db.execute(
-                "SELECT metadata->>'state' AS state FROM item WHERE title='broken.pdf'"
+                "SELECT metadata->>'file_state' AS state FROM item WHERE title='broken.pdf'"
             ).fetchone()["state"]
             == "failed"
         )
@@ -622,3 +622,49 @@ def test_resubscribe_discovers_files_once(db):
         db.execute("SELECT raw_text FROM item WHERE type='file'").fetchone()["raw_text"]
         == "old text"
     )
+
+
+def test_damaged_member_does_not_block_images_in_archive():
+    from PIL import Image
+
+    png = io.BytesIO()
+    Image.new("RGB", (25, 25), "white").save(png, "PNG")
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w") as archive:
+        archive.writestr("first.png", png.getvalue())
+        archive.writestr("broken.pdf", b"bad")
+        archive.writestr("last.png", png.getvalue())
+    luna = Mock()
+    luna.responses.create.side_effect = [
+        Mock(status="completed", output=[], output_text=text)
+        for text in ("first", "last")
+    ]
+    with patch("service.knowledge.attachments.download", return_value=data.getvalue()):
+        result = read_file(Attachment("package.zip", ""), luna, check_active=Mock())
+    assert result.state == "partial"
+    assert result.llm_text == "first\nlast"
+
+
+def test_stale_event_does_not_recreate_disabled_file(db):
+    row = slack_parent(db, "report.txt")
+    disable_source(db, "slack", "C")
+    upsert_item(db, row)
+    assert not db.execute("SELECT id FROM item WHERE type='file'").fetchall()
+    assert next_job(db) is None
+    upsert_source(db, "slack", "C", "공개")
+    assert process(db, Mock(), next_job(db))
+    assert next_job(db) is not None
+
+
+def test_truncation_persists_across_luna_batches():
+    from service.knowledge.extract_file import MAX_CHARS
+
+    previous = Reading("luna", "a" * MAX_CHARS, pages=5, truncated=True)
+    with patch("service.knowledge.attachments.download", return_value=b"pdf"), patch(
+        "service.knowledge.attachments.parse", return_value=b""
+    ) as parse:
+        result = read_file(
+            Attachment("book.pdf", ""), Mock(), check_active=Mock(), previous=previous
+        )
+    assert result.state == "truncated"
+    parse.assert_called_once()

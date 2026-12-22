@@ -10,7 +10,7 @@ SET type = CASE d.source
     ELSE d.source END,
     metadata = CASE WHEN d.source = 'notion'
         OR (d.source = 'slack' AND i.raw @? '$[*].files[*]')
-        THEN i.metadata || '{"file_job":"discover"}'::jsonb ELSE i.metadata END
+        THEN i.metadata || '{"file_state":"discover"}'::jsonb ELSE i.metadata END
 FROM data_source d WHERE i.data_source_id = d.id;
 
 ALTER TABLE item
@@ -24,7 +24,8 @@ ALTER TABLE item
     );
 
 CREATE INDEX item_parent_idx ON item (parent_id) WHERE parent_id IS NOT NULL;
-CREATE INDEX item_file_queue ON item (indexed_at, id) WHERE metadata ? 'file_job';
+CREATE INDEX item_file_queue ON item ((metadata->>'file_state' = 'discover'), indexed_at, id)
+    WHERE metadata->>'file_state' IN ('discover','extract','luna');
 CREATE INDEX item_title_lower_bigm ON item USING gin (lower(title) gin_bigm_ops);
 CREATE INDEX item_llm_lower_bigm ON item USING gin (lower(llm_text) gin_bigm_ops)
     WHERE llm_text IS NOT NULL;

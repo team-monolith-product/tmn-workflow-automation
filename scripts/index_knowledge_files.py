@@ -31,16 +31,16 @@ from service.notion_transport import get_notion_client
 PENDING = """
 SELECT i.id, i.indexed_at
 FROM item i JOIN data_source d ON d.id = i.data_source_id
-WHERE d.enabled AND i.metadata ? 'file_job'
-  AND (%(luna)s OR i.metadata->>'file_job' <> 'luna')
+WHERE d.enabled AND i.metadata->>'file_state' IN ('discover','extract','luna')
+  AND (%(luna)s OR i.metadata->>'file_state' <> 'luna')
   AND COALESCE((i.metadata->>'retry_at')::bigint, 0) <= extract(epoch FROM now())
-ORDER BY i.indexed_at, i.id LIMIT 30
+ORDER BY (i.metadata->>'file_state' = 'discover'), i.indexed_at, i.id LIMIT 30
 """
 
 ACTIVE = """
 FROM item i JOIN data_source d ON d.id = i.data_source_id
 WHERE i.id = %(id)s AND i.indexed_at = %(indexed_at)s AND d.enabled
-  AND i.metadata ? 'file_job'
+  AND i.metadata->>'file_state' IN ('discover','extract','luna')
 """
 
 
@@ -56,6 +56,11 @@ def load_page(client: Client, page_id: str, root_id: str) -> dict[str, Any] | No
     root = resolve_root(page, build_fetch_node(client, cache), cache)
     if root is None:
         raise ValueError("unresolved root")
+    if any(
+        node and (node.get("archived") or node.get("in_trash"))
+        for node in cache.values()
+    ):
+        return None
     return page if root["id"] == root_id else None
 
 
@@ -104,7 +109,7 @@ def process(
             raise Cancelled
 
     metadata = row["metadata"]
-    job = metadata.pop("file_job")
+    job = metadata["file_state"]
     attempt = metadata.pop("attempt", 0)
     metadata.pop("retry_at", None)
     metadata.pop("error", None)
@@ -114,6 +119,7 @@ def process(
     try:
         if job == "discover":
             files = discover(client, row)
+            del metadata["file_state"]
         else:
             file = resolve_file(conn, client, row)
             if file is None:
@@ -124,14 +130,20 @@ def process(
                     ).rowcount
                 )
             previous = (
-                Reading("luna", row["raw_text"], row["llm_text"], metadata["pages"])
+                Reading(
+                    "luna",
+                    row["raw_text"],
+                    row["llm_text"],
+                    metadata["pages"],
+                    truncated=metadata.get("truncated", False),
+                )
                 if job == "luna"
                 else None
             )
             result = read_file(file, luna, check_active=check_active, previous=previous)
-            metadata.update(state=result.state, pages=result.pages)
-            if result.state == "luna":
-                metadata["file_job"] = "luna"
+            metadata.update(file_state=result.state, pages=result.pages)
+            if result.truncated:
+                metadata["truncated"] = True
             if result.pages:
                 metadata["model"] = MODEL
             error = result.error
@@ -139,7 +151,6 @@ def process(
         return False
     except Exception as exc:
         error = type(exc).__name__
-        metadata["file_job"] = job
 
     if error:
         attempt += 1
@@ -147,34 +158,33 @@ def process(
         if attempt < 4:
             metadata["retry_at"] = int(time.time()) + 60 * 10**attempt
         else:
-            metadata.pop("file_job", None)
-            metadata["state"] = "failed"
+            metadata["file_state"] = "failed"
         print(f"첨부파일 색인 실패 item={item['id']} attempt={attempt} error={error}")
 
     with conn.transaction():
         if not conn.execute(
-            "SELECT 1 " + ACTIVE + " FOR SHARE OF d FOR UPDATE OF i", item
+            "SELECT 1 FROM data_source WHERE id=%s AND enabled FOR SHARE",
+            (row["data_source_id"],),
         ).fetchone():
             return False
-        if result is not None:
-            conn.execute(
-                """
-                UPDATE item SET raw_text=%s,llm_text=%s,content_hash=%s WHERE id=%s
+        saved = conn.execute(
+            """
+            UPDATE item SET metadata=%(metadata)s, indexed_at=clock_timestamp(),
+                raw_text=COALESCE(%(text)s,raw_text), llm_text=COALESCE(%(llm)s,llm_text),
+                content_hash=COALESCE(%(hash)s,content_hash)
+            WHERE id=%(id)s AND indexed_at=%(indexed_at)s
             """,
-                (
-                    result.raw_text,
-                    result.llm_text,
-                    compute_content_hash(result.raw_text),
-                    item["id"],
-                ),
-            )
-        if files is not None:
-            sync_files(conn, item["id"], files)
-        conn.execute(
-            "UPDATE item SET metadata=%s,indexed_at=clock_timestamp() WHERE id=%s",
-            (Jsonb(metadata), item["id"]),
+            {
+                **item,
+                "metadata": Jsonb(metadata),
+                "text": result.raw_text if result else None,
+                "llm": result.llm_text if result else None,
+                "hash": compute_content_hash(result.raw_text) if result else None,
+            },
         )
-    return True
+        if saved.rowcount and files is not None:
+            sync_files(conn, item["id"], files)
+        return bool(saved.rowcount)
 
 
 def main(*, dry_run: bool = False) -> None:

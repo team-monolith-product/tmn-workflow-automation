@@ -255,9 +255,24 @@ def upsert_item(conn: psycopg.Connection, row: dict[str, Any]) -> dict[str, Any]
         dict[str, Any]: id와 inserted 여부
     """
     with conn.transaction():
+        files = row.get("files")
+        if (
+            files
+            and not conn.execute(
+                "SELECT 1 FROM data_source WHERE id=%s AND enabled FOR SHARE",
+                (row["data_source_id"],),
+            ).fetchone()
+        ):
+            row = dict(
+                row,
+                metadata=Jsonb(
+                    {**json.loads(row["metadata"]), "file_state": "discover"}
+                ),
+            )
+            files = []
         result = conn.execute(UPSERT_ITEM, row).fetchone()
-        if "files" in row and (row["files"] or not result["inserted"]):
-            sync_files(conn, result["id"], row["files"])
+        if files is not None and (files or not result["inserted"]):
+            sync_files(conn, result["id"], files)
         return result
 
 
@@ -275,7 +290,7 @@ def sync_files(conn: psycopg.Connection, parent: int, files: list[Attachment]) -
         SELECT 'file', i.id, i.data_source_id, 'file:' || i.id || ':' || f.key,
             COALESCE(NULLIF(f.permalink,''), i.url), f.name, i.author,
             i.source_created_at, i.source_updated_at, jsonb_strip_nulls(jsonb_build_object(
-                'key', f.key, 'block_id', f.block_id)), '', '{"file_job":"extract"}', %s, 'skipped'
+                'key', f.key, 'block_id', f.block_id)), '', '{"file_state":"extract"}', %s, 'skipped'
         FROM item i CROSS JOIN jsonb_to_recordset(%s) AS f(key text, name text, permalink text, block_id text)
         WHERE i.id = %s
         ON CONFLICT (data_source_id, external_id) DO UPDATE SET

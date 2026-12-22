@@ -7,7 +7,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import unquote, urlsplit
 
 import requests
@@ -121,11 +121,14 @@ TRANSCRIBE = (
 
 @dataclass(frozen=True)
 class Reading:
-    state: str
+    state: Literal[
+        "luna", "name_only", "too_large", "indexed", "empty", "partial", "truncated"
+    ]
     raw_text: str = ""
     llm_text: str | None = None
     pages: int = 0
     error: str | None = None
+    truncated: bool = False
 
 
 def parse(data: bytes, suffix: str, *args: str) -> bytes:
@@ -199,21 +202,22 @@ def read_file(
     text = (
         previous.raw_text if previous else parse(data, suffix).decode("utf-8").strip()
     )
-    truncated = len(text) > MAX_CHARS
-    text = text[: MAX_CHARS + 1]
+    truncated = previous.truncated if previous else len(text) > MAX_CHARS
+    text = text[:MAX_CHARS]
     if suffix in TEXT or suffix == ".hwp":
         return Reading(
             "truncated" if truncated else "indexed" if text else "empty",
-            text[:MAX_CHARS],
+            text,
+            truncated=truncated,
         )
     if client is None:
-        return Reading("luna", text[:MAX_CHARS])
+        return Reading("luna", text, truncated=truncated)
     pages = previous.pages if previous else 0
     parts = [previous.llm_text] if previous and previous.llm_text else []
     size = len(parts[0]) if parts else 0
     try:
         with TemporaryDirectory() as folder:
-            parse(data, suffix, folder, str(pages))
+            skipped = parse(data, suffix, folder, str(pages))
             more = (Path(folder) / "more").exists()
             for path in sorted(Path(folder).glob("*.png")):
                 part = transcribe(client, path, check_active)
@@ -228,15 +232,20 @@ def read_file(
     except (OpenAIError, subprocess.SubprocessError, ValueError) as error:
         return Reading(
             "luna",
-            text[:MAX_CHARS],
+            text,
             "\n".join(parts) or None,
             pages,
             type(error).__name__,
+            truncated,
         )
     if more:
         state = "luna"
+    elif skipped:
+        state = "partial"
     elif truncated:
         state = "truncated"
     else:
         state = "indexed" if text or parts else "empty"
-    return Reading(state, text[:MAX_CHARS], "\n".join(parts)[:MAX_CHARS], pages)
+    return Reading(
+        state, text, "\n".join(parts)[:MAX_CHARS], pages, truncated=truncated
+    )

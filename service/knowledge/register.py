@@ -99,7 +99,7 @@ def disable_source(
     if row and source in {"slack", "notion"}:
         conn.execute(
             """
-            UPDATE item SET metadata = metadata || '{"file_job":"discover"}'::jsonb,
+            UPDATE item SET metadata = metadata || '{"file_state":"discover"}'::jsonb,
                 indexed_at = clock_timestamp()
             WHERE data_source_id = %s AND id IN (SELECT parent_id FROM item WHERE type = 'file' AND data_source_id = %s)
             """,

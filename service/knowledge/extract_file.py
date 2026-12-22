@@ -3,7 +3,10 @@ import sys
 import zipfile
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from pptx.shapes.shapetree import GroupShapes, SlideShapes
 
 MAX_BYTES = 100 * 1024 * 1024
 MAX_CHARS = 500_000
@@ -39,7 +42,7 @@ def _check_archive(archive: zipfile.ZipFile) -> None:
         raise ValueError("archive limit")
 
 
-def _slide_text(shapes: Any) -> Iterator[str]:
+def _slide_text(shapes: "GroupShapes | SlideShapes") -> Iterator[str]:
     from pptx.enum.shapes import MSO_SHAPE_TYPE
 
     for shape in shapes:
@@ -175,12 +178,16 @@ def render_pages(
                 if entry.file_size > MAX_BYTES or entry.is_dir():
                     continue
                 if suffix == ".zip":
-                    if ext in SUPPORTED - TEXT - {".zip"}:
-                        yield from render_pages(archive.read(entry), ext)
-                elif ext in IMAGES and entry.filename.lower().startswith(
+                    if ext not in SUPPORTED - TEXT - {".zip"}:
+                        continue
+                elif ext not in IMAGES or not entry.filename.lower().startswith(
                     ("word/media/", "ppt/media/", "xl/media/", "bindata/")
                 ):
+                    continue
+                try:
                     yield from render_pages(archive.read(entry), ext)
+                except Exception as error:
+                    print(type(error).__name__)
 
 
 if __name__ == "__main__":
