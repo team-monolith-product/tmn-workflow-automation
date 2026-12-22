@@ -146,9 +146,11 @@ def test_archive_and_legacy_korean_encoding():
         archive.writestr("회의/안내.txt", "장소 변경".encode("cp949"))
         archive.writestr("broken.pdf", b"bad")
     result = extract(blob.getvalue(), ".zip")
-    assert "회의/안내.txt" in result
-    assert "장소 변경" in result
-    assert "broken.pdf" in result
+    assert "회의/안내.txt" in result.text
+    assert "장소 변경" in result.text
+    assert "broken.pdf" in result.text
+    assert result.partial
+    assert "FileDataError" not in result.text
 
 
 @pytest.mark.parametrize("suffix", [".docx", ".pptx", ".xlsx"])
@@ -169,7 +171,7 @@ def test_office(suffix):
         doc = Workbook()
         doc.active["A1"] = "과업지시서"
     doc.save(output)
-    assert "과업지시서" in extract(output.getvalue(), suffix)
+    assert "과업지시서" in extract(output.getvalue(), suffix).text
 
 
 async def test_edited_reply_refreshes_full_thread():
@@ -607,7 +609,7 @@ def test_pptx_nested_group_text():
     )
     out = io.BytesIO()
     doc.save(out)
-    assert "KERIS 기술협상장소" in extract(out.getvalue(), ".pptx")
+    assert "KERIS 기술협상장소" in extract(out.getvalue(), ".pptx").text
 
 
 def test_resubscribe_discovers_files_once(db):
@@ -657,11 +659,11 @@ def test_stale_event_does_not_recreate_disabled_file(db):
 
 
 def test_truncation_persists_across_luna_batches():
-    from service.knowledge.extract_file import MAX_CHARS
+    from service.knowledge.extract_file import MAX_CHARS, Extraction
 
     previous = Reading("luna", "a" * MAX_CHARS, pages=5, truncated=True)
     with patch("service.knowledge.attachments.download", return_value=b"pdf"), patch(
-        "service.knowledge.attachments.parse", return_value=b""
+        "service.knowledge.attachments.parse", return_value=Extraction()
     ) as parse:
         result = read_file(
             Attachment("book.pdf", ""), Mock(), check_active=Mock(), previous=previous

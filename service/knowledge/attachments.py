@@ -1,5 +1,6 @@
 import base64
 import hashlib
+import json
 import os
 import subprocess
 import sys
@@ -13,7 +14,13 @@ from urllib.parse import unquote, urlsplit
 import requests
 from openai import OpenAI, OpenAIError
 
-from service.knowledge.extract_file import MAX_BYTES, MAX_CHARS, SUPPORTED, TEXT
+from service.knowledge.extract_file import (
+    MAX_BYTES,
+    MAX_CHARS,
+    SUPPORTED,
+    TEXT,
+    Extraction,
+)
 
 
 @dataclass(frozen=True)
@@ -129,10 +136,36 @@ class Reading:
     pages: int = 0
     error: str | None = None
     truncated: bool = False
+    partial: bool = False
+
+    @classmethod
+    def resume(cls, row: dict[str, Any]) -> "Reading":
+        metadata = row["metadata"]
+        return cls(
+            "luna",
+            row["raw_text"],
+            row["llm_text"],
+            metadata["pages"],
+            truncated=metadata.get("truncated", False),
+            partial=metadata.get("partial", False),
+        )
+
+    def metadata(self) -> dict[str, Any]:
+        progress: dict[str, Any] = {"file_state": self.state, "pages": self.pages}
+        if self.partial:
+            progress["partial"] = True
+        if self.truncated:
+            progress["truncated"] = True
+        if self.pages:
+            progress["model"] = MODEL
+        return progress
 
 
-def parse(data: bytes, suffix: str, *args: str) -> bytes:
-    return subprocess.run(
+def parse(
+    data: bytes, suffix: str, *, folder: Path | None = None, start: int = 0
+) -> Extraction:
+    args = [str(folder), str(start)] if folder is not None else []
+    result = subprocess.run(
         [sys.executable, "-m", "service.knowledge.extract_file", suffix, *args],
         cwd=Path(__file__).resolve().parents[2],
         input=data,
@@ -144,7 +177,8 @@ def parse(data: bytes, suffix: str, *args: str) -> bytes:
             for k, v in os.environ.items()
             if k in {"PATH", "LANG", "LD_LIBRARY_PATH", "SYSTEMROOT", "TEMP", "TMP"}
         },
-    ).stdout
+    )
+    return Extraction(**json.loads(result.stdout))
 
 
 def transcribe(client: OpenAI, path: Path, check_active: Callable[[], None]) -> str:
@@ -199,11 +233,15 @@ def read_file(
         data = download(file)
     except OverflowError:
         return Reading("too_large")
-    text = (
-        previous.raw_text if previous else parse(data, suffix).decode("utf-8").strip()
-    )
-    truncated = previous.truncated if previous else len(text) > MAX_CHARS
-    text = text[:MAX_CHARS]
+    if previous:
+        text = previous.raw_text
+        partial = previous.partial
+        truncated = previous.truncated
+    else:
+        native = parse(data, suffix)
+        text = native.text[:MAX_CHARS].strip()
+        truncated = len(native.text) > MAX_CHARS
+        partial = native.partial
     if suffix in TEXT or suffix == ".hwp":
         return Reading(
             "truncated" if truncated else "indexed" if text else "empty",
@@ -211,14 +249,15 @@ def read_file(
             truncated=truncated,
         )
     if client is None:
-        return Reading("luna", text, truncated=truncated)
+        return Reading("luna", text, truncated=truncated, partial=partial)
     pages = previous.pages if previous else 0
     parts = [previous.llm_text] if previous and previous.llm_text else []
     size = len(parts[0]) if parts else 0
     try:
         with TemporaryDirectory() as folder:
-            skipped = parse(data, suffix, folder, str(pages))
-            more = (Path(folder) / "more").exists()
+            batch = parse(data, suffix, folder=Path(folder), start=pages)
+            partial = partial or batch.partial
+            more = batch.more
             for path in sorted(Path(folder).glob("*.png")):
                 part = transcribe(client, path, check_active)
                 pages += 1
@@ -236,16 +275,22 @@ def read_file(
             "\n".join(parts) or None,
             pages,
             type(error).__name__,
-            truncated,
+            truncated=truncated,
+            partial=partial,
         )
     if more:
         state = "luna"
-    elif skipped:
+    elif partial:
         state = "partial"
     elif truncated:
         state = "truncated"
     else:
         state = "indexed" if text or parts else "empty"
     return Reading(
-        state, text, "\n".join(parts)[:MAX_CHARS], pages, truncated=truncated
+        state,
+        text,
+        "\n".join(parts)[:MAX_CHARS],
+        pages,
+        truncated=truncated,
+        partial=partial,
     )

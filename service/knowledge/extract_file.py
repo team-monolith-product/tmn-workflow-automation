@@ -1,7 +1,9 @@
 import io
+import json
 import sys
 import zipfile
 from collections.abc import Iterator
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -102,41 +104,56 @@ def _office(content: bytes, suffix: str) -> str:
         book.close()
 
 
-def extract(content: bytes, suffix: str) -> str:
+@dataclass(frozen=True)
+class Extraction:
+    text: str = ""
+    partial: bool = False
+    more: bool = False
+
+
+def extract(content: bytes, suffix: str) -> Extraction:
     if suffix in TEXT:
         try:
-            return content.decode("utf-8-sig")
+            return Extraction(content.decode("utf-8-sig"))
         except UnicodeDecodeError:
-            return content.decode("cp949")
+            return Extraction(content.decode("cp949"))
     if suffix in IMAGES:
-        return ""
+        return Extraction()
     if suffix == ".pdf":
-        return _pdf(content)
+        return Extraction(_pdf(content))
     if suffix in OFFICE | {".hwpx", ".zip"}:
         with zipfile.ZipFile(io.BytesIO(content)) as archive:
             _check_archive(archive)
             if suffix == ".zip":
                 parts = []
+                partial = False
+                size = 0
                 for info in archive.filelist:
                     if info.is_dir():
                         continue
                     name = info.filename
                     ext = Path(name).suffix.lower()
                     parts.append(name)
+                    size += len(name) + 1
                     if (
                         ext in SUPPORTED
                         and ext != ".zip"
                         and info.file_size <= MAX_BYTES
                     ):
                         try:
-                            parts.append(extract(archive.read(info), ext))
-                        except Exception as error:
-                            parts.append(f"[{type(error).__name__}]")
-                    if sum(map(len, parts)) >= MAX_CHARS:
+                            member = extract(archive.read(info), ext)
+                        except Exception:
+                            partial = True
+                        else:
+                            parts.append(member.text)
+                            size += len(member.text) + 1
+                    elif ext in SUPPORTED:
+                        partial = True
+                    if size > MAX_CHARS + 1:
                         break
-                return "\n".join(parts)
+                return Extraction("\n".join(parts), partial=partial)
     if suffix in OFFICE:
-        return _office(content, suffix)
+        return Extraction(_office(content, suffix))
     if suffix in {".hwp", ".hwpx"}:
         from tempfile import TemporaryDirectory
 
@@ -145,13 +162,15 @@ def extract(content: bytes, suffix: str) -> str:
         with TemporaryDirectory() as temp:
             path = Path(temp) / ("file" + suffix)
             path.write_bytes(content)
-            return read_hwp(str(path)) if suffix == ".hwp" else read_hwpx(str(path))
+            return Extraction(
+                read_hwp(str(path)) if suffix == ".hwp" else read_hwpx(str(path))
+            )
     raise ValueError(suffix)
 
 
 def render_pages(
     content: bytes, suffix: str, start: int = 0
-) -> Iterator[tuple[bytes, str]]:
+) -> Iterator[tuple[bytes, str] | None]:
     if suffix == ".pdf":
         import pymupdf
 
@@ -186,8 +205,29 @@ def render_pages(
                     continue
                 try:
                     yield from render_pages(archive.read(entry), ext)
-                except Exception as error:
-                    print(type(error).__name__)
+                except Exception:
+                    yield None
+
+
+def render_batch(data: bytes, suffix: str, folder: Path, start: int) -> Extraction:
+    partial = False
+    number = 0
+    offset = start if suffix == ".pdf" else 0
+    for page in render_pages(data, suffix, offset):
+        if page is None:
+            partial = True
+            continue
+        if offset < start:
+            offset += 1
+            continue
+        if number == 5:
+            return Extraction(partial=partial, more=True)
+        png, text = page
+        path = folder / f"{number:04d}.png"
+        path.write_bytes(png)
+        path.with_suffix(".txt").write_text(text, encoding="utf8")
+        number += 1
+    return Extraction(partial=partial)
 
 
 if __name__ == "__main__":
@@ -198,25 +238,12 @@ if __name__ == "__main__":
         resource.setrlimit(resource.RLIMIT_CPU, (65, 65))
     data = sys.stdin.buffer.read(MAX_BYTES + 1)
     if len(sys.argv) == 2:
-        result = extract(data, sys.argv[1])
-        sys.stdout.buffer.write(
-            result.replace("\x00", " ")[: MAX_CHARS + 1].encode("utf-8")
+        native = extract(data, sys.argv[1])
+        result = Extraction(
+            native.text.replace("\x00", " ")[: MAX_CHARS + 1], partial=native.partial
         )
     else:
-        from itertools import islice
-
-        folder = Path(sys.argv[2])
-        start = int(sys.argv[3])
-        suffix = sys.argv[1]
-        pages = (
-            render_pages(data, suffix, start)
-            if suffix == ".pdf"
-            else islice(render_pages(data, suffix), start, None)
-        )
-        for number, (png, text) in enumerate(pages):
-            if number >= 5:
-                (folder / "more").touch()
-                break
-            path = folder / f"{number:04d}.png"
-            path.write_bytes(png)
-            path.with_suffix(".txt").write_text(text, encoding="utf8")
+        result = render_batch(data, sys.argv[1], Path(sys.argv[2]), int(sys.argv[3]))
+    sys.stdout.buffer.write(
+        json.dumps(asdict(result), ensure_ascii=False).encode("utf-8")
+    )

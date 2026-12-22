@@ -15,7 +15,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from service.db import connect
 from service.knowledge.attachments import (
-    MODEL,
     Attachment,
     Reading,
     notion_files,
@@ -129,23 +128,9 @@ def process(
                         item,
                     ).rowcount
                 )
-            previous = (
-                Reading(
-                    "luna",
-                    row["raw_text"],
-                    row["llm_text"],
-                    metadata["pages"],
-                    truncated=metadata.get("truncated", False),
-                )
-                if job == "luna"
-                else None
-            )
+            previous = Reading.resume(row) if job == "luna" else None
             result = read_file(file, luna, check_active=check_active, previous=previous)
-            metadata.update(file_state=result.state, pages=result.pages)
-            if result.truncated:
-                metadata["truncated"] = True
-            if result.pages:
-                metadata["model"] = MODEL
+            metadata.update(result.metadata())
             error = result.error
     except Cancelled:
         return False
