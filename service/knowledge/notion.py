@@ -14,12 +14,14 @@
 import json
 import threading
 from collections.abc import Callable
+from copy import deepcopy
 from datetime import datetime, timedelta
 from typing import Any
 
 from cachetools import TTLCache, cached
 from notion_client import Client
 
+from service.knowledge.attachments import notion_files
 from service.knowledge.ingest import compute_content_hash
 
 # 노션이 페이지 제목을 담는 프로퍼티는 타입이 "title"인 것 하나뿐이고 이름은
@@ -236,6 +238,7 @@ def build_page_row(
     markdown: str,
     distill_delay_seconds: int,
     user_emails: dict[str, str],
+    file_blocks: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """노션 페이지를 item 행으로 정규화합니다.
 
@@ -259,8 +262,16 @@ def build_page_row(
     # 제목을 본문 앞에 붙인다. 제목에만 있는 말이 흔한데 raw_text에 없으면
     # 어휘 검색으로는 영영 걸리지 않는다.
     raw_text = f"{title}\n\n{markdown}"
+    raw = deepcopy(page)
+    for prop in raw.get("properties", {}).values():
+        for file in prop.get("files", []):
+            if file.get("type") == "file":
+                file["file"].pop("url", None)
+                file["file"].pop("expiry_time", None)
 
     return {
+        "type": "notion_page",
+        "file_keys": [file.key for file in notion_files(page, file_blocks or [])],
         "data_source_id": data_source_id,
         "external_id": page["id"],
         "url": page["url"],
@@ -268,11 +279,16 @@ def build_page_row(
         "author": author_of(page.get("created_by", {}), user_emails),
         "source_created_at": datetime.fromisoformat(page["created_time"]),
         "source_updated_at": last_edited,
-        "raw": json.dumps(page, ensure_ascii=False),
+        "raw": json.dumps(raw, ensure_ascii=False),
         "raw_text": raw_text,
         "metadata": json.dumps(
             {
                 "parent": page.get("parent", {}),
+                **(
+                    {"file_blocks": [block["id"] for block in file_blocks]}
+                    if file_blocks is not None
+                    else {}
+                ),
                 "last_edited_by": author_of(
                     page.get("last_edited_by", {}), user_emails
                 ),

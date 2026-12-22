@@ -16,16 +16,18 @@ from typing import Any
 
 import psycopg
 
+from service.knowledge.attachments import slack_files
+
 UPSERT_ITEM = """
 INSERT INTO item (
-    data_source_id, external_id,
+    data_source_id, external_id, type,
     url, title, author,
     source_created_at, source_updated_at,
     raw, raw_text, metadata, content_hash,
     distill_state, distill_after
 )
 VALUES (
-    %(data_source_id)s, %(external_id)s,
+    %(data_source_id)s, %(external_id)s, %(type)s,
     %(url)s, %(title)s, %(author)s,
     %(source_created_at)s, %(source_updated_at)s,
     %(raw)s, %(raw_text)s, %(metadata)s, %(content_hash)s,
@@ -53,7 +55,7 @@ ON CONFLICT (data_source_id, external_id) DO UPDATE SET
                             THEN item.distill_after
                             ELSE EXCLUDED.distill_after
                         END,
-    indexed_at        = now()
+    indexed_at        = clock_timestamp()
 RETURNING id, (xmax = 0) AS inserted
 """
 
@@ -207,6 +209,8 @@ def build_thread_row(
     has_human = any(not participant.startswith("bot:") for participant in participants)
 
     return {
+        "type": "slack_thread",
+        "file_keys": [file.key for file in slack_files(messages)],
         "data_source_id": data_source_id,
         "external_id": f"{channel_id}:{thread_ts}",
         "url": (
@@ -251,4 +255,13 @@ def upsert_item(conn: psycopg.Connection, row: dict[str, Any]) -> dict[str, Any]
     """
     with conn.cursor() as cur:
         cur.execute(UPSERT_ITEM, row)
-        return cur.fetchone()
+        result = cur.fetchone()
+        if not result["inserted"] and "file_keys" in row:
+            cur.execute(
+                """
+                DELETE FROM item WHERE parent_id = %s
+                    AND NOT (raw->>'key' = ANY(%s::text[]))
+                """,
+                (result["id"], row["file_keys"]),
+            )
+        return result

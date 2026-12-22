@@ -82,6 +82,7 @@ def build_row(
     modified = modified_at(file)
 
     return {
+        "type": SOURCE,
         "data_source_id": data_source_id,
         "external_id": file["id"],
         "url": file.get("webViewLink")

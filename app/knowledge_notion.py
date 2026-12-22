@@ -19,9 +19,9 @@ from typing import Any
 
 from fastapi import APIRouter, BackgroundTasks, Header, HTTPException, Request, status
 
-from app.common import notion_page_to_markdown
 from app.knowledge import DISTILL_DELAY_SECONDS
 from service.db import connect
+from service.knowledge.attachments import notion_files
 from service.knowledge.ingest import upsert_item
 from service.knowledge.notion import (
     MIN_BODY_CHARS,
@@ -39,6 +39,7 @@ from service.knowledge.notion_events import (
     verify_signature,
 )
 from service.knowledge.register import upsert_source
+from service.notion_markdown import page_to_markdown
 from service.notion_transport import get_notion_client
 
 router = APIRouter()
@@ -72,8 +73,10 @@ def ingest_page(page_id: str) -> str:
         # 검색 결과에 찍힌다.
         return f"최상위를 못 찾음 {page_id}"
 
-    markdown = notion_page_to_markdown(page_id) or ""
-    if is_database_row(page) and len(markdown) < MIN_BODY_CHARS:
+    blocks = []
+    markdown = page_to_markdown(notion, page_id, file_blocks=blocks)
+    files = notion_files(page, blocks)
+    if is_database_row(page) and len(markdown) < MIN_BODY_CHARS and not files:
         # 표의 행이다. 구매 내역이나 학교 목록 같은 것이 검색에 섞이지 않도록
         # 본문 길이로 가른다.
         with connect(None) as conn:
@@ -91,6 +94,7 @@ def ingest_page(page_id: str) -> str:
                 data_source_id=data_source_id,
                 page=page,
                 markdown=markdown,
+                file_blocks=blocks,
                 distill_delay_seconds=DISTILL_DELAY_SECONDS,
                 user_emails=fetch_user_emails(notion),
             ),

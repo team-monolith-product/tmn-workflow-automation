@@ -42,8 +42,6 @@ DISTILL_DELAY_SECONDS = 900
 
 # 사람이 쓴 글이 아니거나 스레드를 다시 읽을 필요가 없는 이벤트
 IGNORED_SUBTYPES = {
-    "message_changed",
-    "message_deleted",
     "channel_join",
     "channel_leave",
 }
@@ -77,6 +75,14 @@ def _upsert_item(row) -> None:
         upsert_item(conn, row)
 
 
+def _remove_thread(source_id: int, channel_id: str, thread_ts: str) -> None:
+    with connect() as conn:
+        conn.execute(
+            "DELETE FROM item WHERE data_source_id = %s AND external_id = %s",
+            (source_id, f"{channel_id}:{thread_ts}"),
+        )
+
+
 async def ingest_message_event(client: AsyncWebClient, body: dict[str, Any]) -> None:
     """메시지 이벤트가 속한 스레드를 통째로 다시 읽어 적재합니다.
 
@@ -92,20 +98,42 @@ async def ingest_message_event(client: AsyncWebClient, body: dict[str, Any]) -> 
     if not channel_id or event.get("channel_type") != "channel":
         return
 
-    thread_ts = event.get("thread_ts") or event.get("ts")
-
     data_source_id = await asyncio.to_thread(_resolve_data_source_id, channel_id)
     if data_source_id is None:
         return
 
+    if event.get("subtype") == "message_deleted":
+        thread_ts = (
+            event.get("previous_message", {}).get("thread_ts") or event["deleted_ts"]
+        )
+        if thread_ts == event["deleted_ts"]:
+            await asyncio.to_thread(
+                _remove_thread, data_source_id, channel_id, thread_ts
+            )
+            return
+    else:
+        message = (
+            event["message"] if event.get("subtype") == "message_changed" else event
+        )
+        thread_ts = message.get("thread_ts") or message["ts"]
+
     # 답글 하나가 와도 부모와 형제를 전부 다시 읽는다. 저장된 행이 항상
     # 완결된 대화를 반영해야 하기 때문이다.
-    replies = await client.conversations_replies(channel=channel_id, ts=thread_ts)
+    messages = []
+    cursor = None
+    while True:
+        replies = await client.conversations_replies(
+            channel=channel_id, ts=thread_ts, cursor=cursor
+        )
+        messages.extend(replies["messages"])
+        cursor = replies.get("response_metadata", {}).get("next_cursor")
+        if not cursor:
+            break
 
     row = build_thread_row(
         data_source_id=data_source_id,
         channel_id=channel_id,
-        messages=replies["messages"],
+        messages=messages,
         workspace_domain=SLACK_WORKSPACE_DOMAIN,
         distill_delay_seconds=DISTILL_DELAY_SECONDS,
         user_emails={

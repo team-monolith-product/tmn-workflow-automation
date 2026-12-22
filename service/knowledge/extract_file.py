@@ -1,0 +1,208 @@
+import io
+import sys
+import zipfile
+from collections.abc import Iterator
+from pathlib import Path
+
+MAX_BYTES = 100 * 1024 * 1024
+MAX_CHARS = 500_000
+IMAGES = {".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff", ".bmp", ".gif"}
+TEXT = {".txt", ".md", ".csv", ".tsv", ".json", ".log", ".srt", ".vtt"}
+OFFICE = {".docx", ".pptx", ".xlsx"}
+SUPPORTED = IMAGES | TEXT | OFFICE | {".pdf", ".hwp", ".hwpx", ".zip"}
+
+
+def _pdf(content: bytes) -> str:
+    import pymupdf
+
+    with pymupdf.open(stream=content, filetype="pdf") as doc:
+        if doc.needs_pass:
+            raise ValueError("encrypted")
+        parts = []
+        size = 0
+        for page in doc:
+            text = page.get_text().strip()
+            if text:
+                parts.append(text)
+                size += len(text)
+            if size > MAX_CHARS:
+                break
+        return "\n".join(parts)
+
+
+def _check_archive(archive: zipfile.ZipFile) -> None:
+    if (
+        len(archive.filelist) > 5000
+        or sum(entry.file_size for entry in archive.filelist) > 300 * 1024 * 1024
+    ):
+        raise ValueError("archive limit")
+
+
+def _office(content: bytes, suffix: str) -> str:
+    if suffix == ".docx":
+        from docx import Document
+
+        doc = Document(io.BytesIO(content))
+        return "\n".join(
+            [p.text for p in doc.paragraphs]
+            + [
+                "\t".join(cell.text for cell in row.cells)
+                for table in doc.tables
+                for row in table.rows
+            ]
+        )
+    if suffix == ".pptx":
+        from pptx import Presentation
+
+        parts = []
+        for i, slide in enumerate(Presentation(io.BytesIO(content)).slides, 1):
+            parts.append(f"[슬라이드 {i}]")
+            for shape in slide.shapes:
+                if shape.has_text_frame:
+                    parts.append(shape.text)
+                if shape.has_table:
+                    parts.extend(
+                        "\t".join(cell.text for cell in row.cells)
+                        for row in shape.table.rows
+                    )
+            if slide.has_notes_slide and slide.notes_slide.notes_text_frame:
+                parts.append(slide.notes_slide.notes_text_frame.text)
+        return "\n".join(parts)
+
+    from openpyxl import load_workbook
+
+    book = load_workbook(
+        io.BytesIO(content), read_only=True, data_only=True, keep_links=False
+    )
+    try:
+        output = io.StringIO()
+        for sheet in book:
+            output.write(f"[{sheet.title}]\n")
+            for row in sheet.values:
+                output.write(
+                    "\t".join(
+                        "" if value is None else str(value) for value in row
+                    ).rstrip()
+                    + "\n"
+                )
+                if output.tell() > MAX_CHARS:
+                    return output.getvalue()
+        return output.getvalue()
+    finally:
+        book.close()
+
+
+def extract(content: bytes, suffix: str) -> str:
+    if suffix in TEXT:
+        try:
+            return content.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            return content.decode("cp949")
+    if suffix in IMAGES:
+        return ""
+    if suffix == ".pdf":
+        return _pdf(content)
+    if suffix in OFFICE | {".hwpx", ".zip"}:
+        with zipfile.ZipFile(io.BytesIO(content)) as archive:
+            _check_archive(archive)
+            if suffix == ".zip":
+                parts = []
+                for info in archive.filelist:
+                    if info.is_dir():
+                        continue
+                    name = info.filename
+                    ext = Path(name).suffix.lower()
+                    parts.append(name)
+                    if (
+                        ext in SUPPORTED
+                        and ext != ".zip"
+                        and info.file_size <= MAX_BYTES
+                    ):
+                        try:
+                            parts.append(extract(archive.read(info), ext))
+                        except Exception as error:
+                            parts.append(f"[{type(error).__name__}]")
+                    if sum(map(len, parts)) >= MAX_CHARS:
+                        break
+                return "\n".join(parts)
+    if suffix in OFFICE:
+        return _office(content, suffix)
+    if suffix in {".hwp", ".hwpx"}:
+        from tempfile import TemporaryDirectory
+
+        from gethwp import read_hwp, read_hwpx
+
+        with TemporaryDirectory() as temp:
+            path = Path(temp) / ("file" + suffix)
+            path.write_bytes(content)
+            return read_hwp(str(path)) if suffix == ".hwp" else read_hwpx(str(path))
+    raise ValueError(suffix)
+
+
+def render_pages(
+    content: bytes, suffix: str, start: int = 0
+) -> Iterator[tuple[bytes, str]]:
+    if suffix == ".pdf":
+        import pymupdf
+
+        with pymupdf.open(stream=content, filetype="pdf") as doc:
+            for number in range(start, len(doc)):
+                page = doc[number]
+                scale = 1500 / max(page.rect.width, page.rect.height, 1)
+                yield page.get_pixmap(matrix=pymupdf.Matrix(scale, scale)).tobytes(
+                    "png"
+                ), page.get_text()[:30000]
+    elif suffix in IMAGES:
+        from PIL import Image
+
+        with Image.open(io.BytesIO(content)) as image:
+            image.thumbnail((1500, 1500))
+            output = io.BytesIO()
+            image.convert("RGB").save(output, "PNG")
+            yield output.getvalue(), ""
+    elif suffix in OFFICE | {".hwpx", ".zip"}:
+        with zipfile.ZipFile(io.BytesIO(content)) as archive:
+            _check_archive(archive)
+            for entry in archive.filelist:
+                ext = Path(entry.filename).suffix.lower()
+                if entry.file_size > MAX_BYTES or entry.is_dir():
+                    continue
+                if suffix == ".zip":
+                    if ext in SUPPORTED - TEXT - {".zip"}:
+                        yield from render_pages(archive.read(entry), ext)
+                elif ext in IMAGES and entry.filename.lower().startswith(
+                    ("word/media/", "ppt/media/", "xl/media/", "bindata/")
+                ):
+                    yield from render_pages(archive.read(entry), ext)
+
+
+if __name__ == "__main__":
+    if sys.platform == "linux":
+        import resource
+
+        resource.setrlimit(resource.RLIMIT_AS, (1024**3, 1024**3))
+        resource.setrlimit(resource.RLIMIT_CPU, (65, 65))
+    data = sys.stdin.buffer.read(MAX_BYTES + 1)
+    if len(sys.argv) == 2:
+        result = extract(data, sys.argv[1])
+        sys.stdout.buffer.write(
+            result.replace("\x00", " ")[: MAX_CHARS + 1].encode("utf-8")
+        )
+    else:
+        from itertools import islice
+
+        folder = Path(sys.argv[2])
+        start = int(sys.argv[3])
+        suffix = sys.argv[1]
+        pages = (
+            render_pages(data, suffix, start)
+            if suffix == ".pdf"
+            else islice(render_pages(data, suffix), start, None)
+        )
+        for number, (png, text) in enumerate(pages):
+            if number >= 5:
+                (folder / "more").touch()
+                break
+            path = folder / f"{number:04d}.png"
+            path.write_bytes(png)
+            path.with_suffix(".txt").write_text(text, encoding="utf8")

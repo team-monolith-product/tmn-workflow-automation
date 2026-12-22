@@ -56,6 +56,7 @@ jobs:
       - run: uv run --locked playwright install --with-deps --only-shell chromium
       - name: Run pytest
         env:
+          KNOWLEDGE_TEST_DATABASE_URL: ${{ env.TEST_DATABASE_URL }}
           PR_SECURITY_TEST_DSN: ${{ env.TEST_DATABASE_URL }}
           OPS_MAIL_TEST_DATABASE_URL: ${{ env.TEST_DATABASE_URL }}
           REVENUE_TEST_DATABASE_URL: ${{ env.TEST_DATABASE_URL }}
