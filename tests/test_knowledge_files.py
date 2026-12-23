@@ -1,10 +1,8 @@
 import io
 import json
-import os
 import unicodedata
 import zipfile
 from concurrent.futures import Future, ThreadPoolExecutor
-from pathlib import Path
 from threading import Barrier, Event
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -13,7 +11,6 @@ import pytest
 from app.knowledge import ingest_message_event
 from scripts.backfill_knowledge_files import backfill
 from scripts.index_knowledge_files import PENDING, process
-from service.db import connect
 from service.knowledge.attachments import (
     Attachment,
     Reading,
@@ -207,20 +204,8 @@ async def test_edited_reply_refreshes_full_thread():
 
 
 @pytest.fixture
-def db():
-    dsn = os.environ.get("KNOWLEDGE_TEST_DATABASE_URL")
-    if not dsn:
-        pytest.skip("KNOWLEDGE_TEST_DATABASE_URL")
-    with connect(dsn) as conn:
-        source = Path("migrations/knowledge/001_init.sql").read_text(encoding="utf8")
-        for name in ("data_source", "item"):
-            definition = source.split(f"CREATE TABLE {name} (")[1].split("\n);")[0]
-            conn.execute(f"CREATE TEMP TABLE {name} ({definition}\n)")
-        migration = Path("migrations/knowledge/009_file_items.sql").read_text(
-            encoding="utf8"
-        )
-        conn.execute(migration.split("CREATE INDEX item_title_lower_bigm")[0])
-        yield conn
+def db(knowledge_db):
+    return knowledge_db
 
 
 def test_parent_lifecycle_and_stale_job(db):

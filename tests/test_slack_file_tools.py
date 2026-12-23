@@ -1,10 +1,8 @@
 import io
-import os
 import subprocess
 from contextlib import contextmanager
 from datetime import date
-from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from langchain_core.messages import AIMessage, ToolMessage
@@ -17,7 +15,6 @@ from app.tools.slack_file_tools import (
     get_find_slack_file_tool,
     get_read_slack_file_tool,
 )
-from service.db import connect
 from service.knowledge import files
 from service.knowledge.ingest import build_thread_row, upsert_item
 from service.knowledge.register import disable_source, upsert_source
@@ -48,26 +45,13 @@ def png():
 
 
 @pytest.fixture
-def db():
-    dsn = os.environ.get("KNOWLEDGE_TEST_DATABASE_URL")
-    if not dsn:
-        pytest.skip("KNOWLEDGE_TEST_DATABASE_URL")
-    with connect(dsn) as conn:
-        source = Path("migrations/knowledge/001_init.sql").read_text(encoding="utf8")
-        for name in ("data_source", "item"):
-            definition = source.split(f"CREATE TABLE {name} (")[1].split("\n);")[0]
-            conn.execute(f"CREATE TEMP TABLE {name} ({definition}\n)")
-        migration = Path("migrations/knowledge/009_file_items.sql").read_text(
-            encoding="utf8"
-        )
-        conn.execute(migration.split("CREATE INDEX item_title_lower_bigm")[0])
+def db(knowledge_db):
+    @contextmanager
+    def same_connection(read_only=None):
+        yield knowledge_db
 
-        @contextmanager
-        def same_connection(read_only=None):
-            yield conn
-
-        with patch.object(files, "connect", same_connection):
-            yield conn
+    with patch.object(files, "connect", same_connection):
+        yield knowledge_db
 
 
 @pytest.fixture
@@ -227,3 +211,44 @@ async def test_unreadable_files_do_not_break_the_answer():
         slack_file_tools, "parse", side_effect=subprocess.TimeoutExpired("x", 1)
     ):
         assert "열지 못했습니다" in await read_live(tool, b"x", file="깨짐.pdf")
+
+
+async def test_html_is_accepted_only_for_html_files(monkeypatch):
+    monkeypatch.setenv("SLACK_BOT_TOKEN", "test")
+    response = MagicMock(status_code=200, headers={"Content-Type": "text/html"})
+    response.__enter__.return_value = response
+    response.iter_content.return_value = [b"<b>1</b>"]
+    tool = thread_tool(slack_file("F8", "화면.html"), slack_file("F9", "견적.pdf"))
+    with (
+        patch.object(slack_file_tools, "get_stored_file", return_value=None),
+        patch("service.knowledge.attachments.requests.get", return_value=response),
+    ):
+        assert "<b>1</b>" in await tool.ainvoke({"file": "화면.html"})
+        assert "열지 못했습니다" in await tool.ainvoke({"file": "견적.pdf"})
+
+
+async def test_same_names_are_told_apart_by_their_messages():
+    messages = [
+        {"ts": "1795000000.0", "text": "로그인", "files": [slack_file("F1", "a.png")]},
+        {"ts": "1795000060.0", "text": "결제", "files": [slack_file("F2", "a.png")]},
+    ]
+    tool = get_read_slack_file_tool(SlackThread("D1", "1.0", "1.0", messages))
+    listed = await read_live(tool, png(), file="a.png")
+    assert "F1" in listed and "로그인" in listed
+    assert "F2" in listed and "결제" in listed
+    assert (await read_live(tool, png(), file="F1"))[1]["type"] == "image"
+
+
+async def test_search_keeps_same_named_files_from_other_messages(db, find):
+    source = upsert_source(db, "slack", "C1", "디자인")
+    messages = [
+        {
+            "ts": f"179500000{n}.000100",
+            "user": "U1",
+            "text": "시안",
+            "files": [slack_file(f"F{n}", "image.png")],
+        }
+        for n in (1, 2)
+    ]
+    upsert_item(db, build_thread_row(source, "C1", messages, "x", 900, EMAILS))
+    assert order(await find.ainvoke({"keywords": [["시안"]]})) == ["F2", "F1"]

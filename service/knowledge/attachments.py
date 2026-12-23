@@ -20,6 +20,7 @@ from openai import OpenAI, OpenAIError
 from service.knowledge.extract_file import (
     MAX_BYTES,
     MAX_CHARS,
+    MARKUP,
     SUPPORTED,
     TEXT,
     Extraction,
@@ -109,9 +110,9 @@ def download(file: Attachment) -> bytes:
         file.url, headers=headers, timeout=(5, 30), stream=True, allow_redirects=False
     ) as response:
         response.raise_for_status()
-        if response.status_code != 200 or response.headers.get(
-            "Content-Type", ""
-        ).startswith("text/html"):
+        is_html = response.headers.get("Content-Type", "").startswith("text/html")
+        expects_html = Path(file.name).suffix.lower() in MARKUP
+        if response.status_code != 200 or (is_html and not expects_html):
             raise ValueError("unexpected response")
         data = bytearray()
         for chunk in response.iter_content(65536):
