@@ -217,6 +217,11 @@ async def test_dm_ignores_bot_edits_and_channel_posts(mock_answer):
     mock_answer.assert_not_awaited()
 
 
+async def test_dm_with_a_file_is_answered(mock_answer):
+    await dispatch(build_general_app(), dm_event(subtype="file_share", text=""))
+    mock_answer.assert_awaited_once()
+
+
 @pytest.mark.parametrize(
     ("channel", "product"),
     [
