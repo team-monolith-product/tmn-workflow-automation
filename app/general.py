@@ -34,6 +34,11 @@ from .tools.redash_tools import (
     read_redash_dashboard,
     read_redash_query,
 )
+from .tools.slack_file_tools import (
+    SLACK_FILE_GUIDE,
+    get_find_slack_file_tool,
+    get_read_slack_file_tool,
+)
 from .tools.slack_tools import get_list_members_tool, get_message_reactions_tool
 from .wa import handle_wa
 
@@ -56,7 +61,7 @@ ROBOT_INSTRUCTIONS: str = DATA_GUIDE + (
     "- 코드 내에서 `execute_athena_query(query, database)` 함수를 직접 호출할 수 있습니다.\n"
     "- plt.savefig()나 plt.show()를 호출하지 마세요. 자동으로 처리됩니다.\n"
     "- CSV·엑셀·ZIP 등 결과 파일은 코드 안에서 `upload_file(filename, data)`로 스레드에 직접 첨부하세요. 드라이브·S3 링크를 요청하지 마세요.\n"
-    "- 쿼리 작성 시 Athena(Presto) SQL 문법을 사용합니다.\n"
+    "- 쿼리 작성 시 Athena(Presto) SQL 문법을 사용합니다.\n" + SLACK_FILE_GUIDE
 )
 
 # 유저그룹 멤버 캐시 (1시간 TTL)
@@ -182,6 +187,8 @@ async def _build_tools(
         + [
             get_list_members_tool(client),
             get_message_reactions_tool(client, channel, thread_ts),
+            get_find_slack_file_tool(client, channel),
+            get_read_slack_file_tool(thread),
         ]
         # 수백 행짜리 집계는 표를 컨텍스트에 실어 눈으로 세면 틀린다. 코드로 센다.
         # 차트는 슬랙에 올라가므로 클라이언트와 채널을 함께 넘긴다.
@@ -358,8 +365,7 @@ def register_general_handlers(app):
         channel = event.get("channel")
 
         if event.get("channel_type") == "im":
-            # 봇 메시지와 편집·삭제 등 서브타입 이벤트는 무시
-            if event.get("bot_id") or event.get("subtype"):
+            if event.get("bot_id") or event.get("subtype") not in (None, "file_share"):
                 return
 
             thread_ts = event.get("thread_ts") or event["ts"]
