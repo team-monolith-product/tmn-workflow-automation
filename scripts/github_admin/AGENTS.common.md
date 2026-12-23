@@ -6,6 +6,7 @@
 이는 해당 자산의 권위를 파악하기 위해 매우 중요한 절차이다.
 
 예:
+
 ```
 Change .ai file anchor point definition
 
