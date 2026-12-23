@@ -40,14 +40,22 @@ def target(text=None):
 
 
 @pytest.mark.parametrize(
-    "project", ["", "# Local\r\n\r\n세부 내용", "\nold\n", "\ufeffrules"]
+    ("project", "expected"),
+    [
+        ("", ""),
+        ("# Local\r\n\r\n세부 내용", "\n# Local\r\n\r\n세부 내용"),
+        ("\nold\n", "\nold\n"),
+        ("\r\nold\r\n", "\r\nold\r\n"),
+        ("\ufeffrules", "\n\ufeffrules"),
+    ],
 )
-def test_only_managed_prefix_changes(project):
-    first = policy.render("first", project)
-    assert policy.render("first\n", first) == first
-    second = policy.render("second", first)
-    assert policy.split_agents(second) == (policy.render("second", ""), project)
-    assert policy.render("second", second + "more") == second + "more"
+def test_only_managed_prefix_changes(project, expected):
+    legacy = f"{policy.START}\nfirst\n{policy.END}\n{project}"
+    rendered = policy.render("second", legacy)
+    assert rendered == f"{policy.START}\n\nsecond\n\n{policy.END}\n{expected}"
+    assert policy.render("second\n", project) == rendered
+    assert policy.render("second\n", rendered) == rendered
+    assert policy.split_agents(rendered) == (policy.render("second", ""), expected)
 
 
 @pytest.mark.parametrize(

@@ -47,15 +47,10 @@ def render(common: str, current: str) -> str:
     if not common.strip() or "[team-monolith:" in common:
         raise ValueError("공통 원본이 비어 있거나 경계 표시를 포함합니다.")
     _, project = split_agents(current)
-    result = (
-        START
-        + "\n"
-        + common
-        + ("" if common.endswith("\n") else "\n")
-        + END
-        + "\n"
-        + project
-    )
+    body = common.strip("\r\n")
+    if project and not project.startswith(("\n", "\r\n")):
+        project = "\n" + project
+    result = f"{START}\n\n{body}\n\n{END}\n{project}"
     if len(result.encode()) > LIMIT:
         raise ValueError("동기화 결과가 32 KiB를 초과합니다.")
     return result
