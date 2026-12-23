@@ -1,5 +1,7 @@
 import io
+import json
 import os
+import unicodedata
 import zipfile
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
@@ -15,12 +17,13 @@ from service.db import connect
 from service.knowledge.attachments import (
     Attachment,
     Reading,
+    clean_transcription,
     download,
     notion_files,
     read_file,
     slack_files,
 )
-from service.knowledge.extract_file import extract
+from service.knowledge.extract_file import clean_hwp, extract
 from service.knowledge.ingest import build_thread_row, compute_content_hash, upsert_item
 from service.knowledge.notion import build_page_row, refresh_attachment, retrieve_node
 from service.knowledge.register import disable_source, upsert_source
@@ -364,7 +367,7 @@ def test_file_text_layers_and_rename(db):
         assert next_job(db) is None
         upsert_item(db, row)
         assert next_job(db) is None
-        message["files"][0]["name"] = "수정.pdf"
+        message["files"][0]["name"] = unicodedata.normalize("NFD", "수정.pdf")
         upsert_item(
             db, build_thread_row(source, "C", [message], "team.slack.com", 900, {})
         )
@@ -770,3 +773,117 @@ def test_truncation_persists_across_luna_batches():
         )
     assert result.state == "truncated"
     parse.assert_called_once()
+
+
+def test_hwp_controls_keep_visible_text_and_tabs():
+    raw = (
+        "\x02捤獥\0\0\0\0\x02공고 제2024-117호\t\0\0\0\0\0\0\t교과서\x1e한글\n\x0b漠杳"
+    )
+    assert clean_hwp(raw) == "공고 제2024-117호\t교과서 한글"
+    assert clean_hwp("漢字 2025\n총액 300,000,000원") == "漢字 2025\n총액 300,000,000원"
+
+
+@pytest.mark.parametrize(
+    ("response", "expected"),
+    [
+        ("원본 문자층\n\n2026. 12. 14.\n원본 문자층\n교육", "2026. 12. 14.\n\n교육"),
+        ("원본 문자층", ""),
+        ("??", ""),
+        ("→", ""),
+        ("0", "0"),
+        ("A+#", "A+#"),
+        ("원본 문자층 검토", "원본 문자층 검토"),
+        (unicodedata.normalize("NFD", "성립"), "성립"),
+    ],
+)
+def test_clean_transcription(response, expected):
+    assert clean_transcription(response) == expected
+
+
+def test_image_omits_empty_prompt_and_ignores_noise():
+    from PIL import Image
+
+    data = io.BytesIO()
+    Image.new("RGB", (8, 8)).save(data, "PNG")
+    luna = Mock()
+    luna.responses.create.return_value = Mock(
+        status="completed", output=[], output_text="??"
+    )
+    with patch("service.knowledge.attachments.download", return_value=data.getvalue()):
+        result = read_file(Attachment("x.png", ""), luna, check_active=Mock())
+    assert result.state == "empty"
+    assert not result.llm_text
+    content = luna.responses.create.call_args.kwargs["input"][0]["content"]
+    assert [part["type"] for part in content] == ["input_image"]
+
+
+def test_archive_names_and_searchable_content():
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w") as z:
+        z.writestr("font.ttf", b"unsupported")
+        z.writestr("__MACOSX/._ghost.html", b"junk")
+    with patch("service.knowledge.attachments.download", return_value=data.getvalue()):
+        result = read_file(Attachment("x.zip", ""), Mock(), check_active=Mock())
+    assert result.raw_text == "font.ttf"
+    assert result.state == "name_only"
+    with zipfile.ZipFile(data, "a") as z:
+        z.writestr("file.html", "<p>책이음 연계</p><script>ignore</script>")
+        z.writestr("file.svg", "<svg><text>교과서</text></svg>")
+        z.writestr("file.sql", "SELECT 123")
+    with patch("service.knowledge.attachments.download", return_value=data.getvalue()):
+        result = read_file(Attachment("x.zip", ""), Mock(), check_active=Mock())
+    assert result.state == "partial"
+    assert "책이음 연계" in result.raw_text
+    assert "교과서" in result.raw_text
+    assert "SELECT 123" in result.raw_text
+    assert "ignore" not in result.raw_text
+
+
+@pytest.mark.parametrize("ocr", ["", "완료"])
+def test_archive_resumes_with_or_without_ocr(ocr):
+    from service.knowledge.extract_file import Extraction
+
+    prior = Reading("luna", "image.png", ocr or None, pages=5, names_only=True)
+    previous = Reading.resume(
+        {
+            "raw_text": prior.raw_text,
+            "llm_text": prior.llm_text,
+            "metadata": prior.metadata(),
+        }
+    )
+    with patch("service.knowledge.attachments.download", return_value=b"zip"), patch(
+        "service.knowledge.attachments.parse", return_value=Extraction()
+    ):
+        result = read_file(
+            Attachment("batch.zip", ""), Mock(), check_active=Mock(), previous=previous
+        )
+    assert result.state == ("indexed" if ocr else "name_only")
+    assert "names_only" not in result.metadata()
+
+
+def test_parser_protocol_separates_stdout_diagnostics():
+    import subprocess
+    import sys
+
+    script = """
+import runpy,sys,os
+from unittest.mock import patch
+def noisy(*args):
+    os.write(1,b'diagnostic')
+    print('diagnostic')
+    return 'native'
+sys.argv=['extract_file','.hwpx']
+with patch('gethwp.read_hwpx',noisy):
+    runpy.run_module('service.knowledge.extract_file',run_name='__main__')
+"""
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w") as z:
+        z.writestr("payload", "x")
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        input=data.getvalue(),
+        capture_output=True,
+        check=True,
+    )
+    assert b"diagnostic" in result.stderr
+    assert json.loads(result.stdout)["text"] == "native"

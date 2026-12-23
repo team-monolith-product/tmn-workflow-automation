@@ -1,6 +1,9 @@
 import io
 import json
+import os
+import re
 import sys
+import unicodedata
 import zipfile
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -18,6 +21,8 @@ IMAGES = {".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff", ".bmp", ".gif"}
 TEXT = {".txt", ".md", ".csv", ".tsv", ".json", ".log", ".srt", ".vtt"}
 OFFICE = {".docx", ".pptx", ".xlsx"}
 SUPPORTED = IMAGES | TEXT | OFFICE | {".pdf", ".hwp", ".hwpx", ".zip"}
+MARKUP = {".html", ".htm", ".svg"}
+ARCHIVE_MEMBERS = (SUPPORTED - {".zip"}) | MARKUP | {".sql", ".js", ".py"}
 
 
 class PasswordRequired(Exception):
@@ -122,6 +127,61 @@ class Extraction:
     partial: bool = False
     more: bool = False
     password_required: bool = False
+    names_only: bool = False
+
+
+def clean_hwp(text: str) -> str:
+    text = re.sub(
+        r"([\x01-\x09\x0b\x0c\x0e-\x17]).{6}\1",
+        lambda m: "\t" if m[1] == "\t" else " ",
+        text,
+        flags=re.DOTALL,
+    )
+    text = re.sub(r"\x0b[^\r\n]{2}\Z", "", text)
+    return re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", " ", text).strip()
+
+
+def _archive(archive: zipfile.ZipFile) -> Extraction:
+    parts = []
+    size = 0
+    partial = False
+    names_only = True
+    for info in archive.filelist:
+        name = unicodedata.normalize("NFC", info.filename)
+        if (
+            info.is_dir()
+            or name.startswith("__MACOSX/")
+            or Path(name).name == ".DS_Store"
+        ):
+            continue
+        ext = Path(name).suffix.lower()
+        parts.append(name)
+        size += len(name) + 1
+        if size > MAX_CHARS + 1:
+            break
+        if ext not in ARCHIVE_MEMBERS or info.file_size > MAX_BYTES:
+            partial = True
+            continue
+        try:
+            data = archive.read(info)
+            if ext in MARKUP:
+                from bs4 import BeautifulSoup
+
+                text = BeautifulSoup(data, "html.parser").get_text("\n", strip=True)
+            else:
+                text = extract(data, ext if ext in SUPPORTED else ".txt").text
+        except Exception:
+            partial = True
+            continue
+        if text.strip():
+            names_only = False
+            parts.append(text)
+            size += len(text) + 1
+            if size > MAX_CHARS + 1:
+                break
+    return Extraction(
+        "\n".join(parts), partial=partial, names_only=names_only and bool(parts)
+    )
 
 
 def extract(content: bytes, suffix: str) -> Extraction:
@@ -138,33 +198,7 @@ def extract(content: bytes, suffix: str) -> Extraction:
         with zipfile.ZipFile(io.BytesIO(content)) as archive:
             _check_archive(archive)
             if suffix == ".zip":
-                parts = []
-                partial = False
-                size = 0
-                for info in archive.filelist:
-                    if info.is_dir():
-                        continue
-                    name = info.filename
-                    ext = Path(name).suffix.lower()
-                    parts.append(name)
-                    size += len(name) + 1
-                    if (
-                        ext in SUPPORTED
-                        and ext != ".zip"
-                        and info.file_size <= MAX_BYTES
-                    ):
-                        try:
-                            member = extract(archive.read(info), ext)
-                        except Exception:
-                            partial = True
-                        else:
-                            parts.append(member.text)
-                            size += len(member.text) + 1
-                    elif ext in SUPPORTED:
-                        partial = True
-                    if size > MAX_CHARS + 1:
-                        break
-                return Extraction("\n".join(parts), partial=partial)
+                return _archive(archive)
     if suffix in OFFICE:
         return Extraction(_office(content, suffix))
     if suffix in {".hwp", ".hwpx"}:
@@ -176,7 +210,9 @@ def extract(content: bytes, suffix: str) -> Extraction:
             path = Path(temp) / ("file" + suffix)
             path.write_bytes(content)
             return Extraction(
-                read_hwp(str(path)) if suffix == ".hwp" else read_hwpx(str(path))
+                clean_hwp(read_hwp(str(path)))
+                if suffix == ".hwp"
+                else read_hwpx(str(path))
             )
     raise ValueError(suffix)
 
@@ -210,6 +246,8 @@ def render_pages(
                 if entry.file_size > MAX_BYTES or entry.is_dir():
                     continue
                 if suffix == ".zip":
+                    if entry.filename.startswith("__MACOSX/"):
+                        continue
                     if ext not in SUPPORTED - TEXT - {".zip"}:
                         continue
                 elif ext not in IMAGES or not entry.filename.lower().startswith(
@@ -249,6 +287,8 @@ if __name__ == "__main__":
 
         resource.setrlimit(resource.RLIMIT_AS, (1024**3, 1024**3))
         resource.setrlimit(resource.RLIMIT_CPU, (65, 65))
+    output = os.fdopen(os.dup(sys.stdout.fileno()), "wb")
+    os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
     data = sys.stdin.buffer.read(MAX_BYTES + 1)
     try:
         if len(sys.argv) == 2:
@@ -256,6 +296,7 @@ if __name__ == "__main__":
             result = Extraction(
                 native.text.replace("\x00", " ")[: MAX_CHARS + 1],
                 partial=native.partial,
+                names_only=native.names_only,
             )
         else:
             result = render_batch(
@@ -263,6 +304,5 @@ if __name__ == "__main__":
             )
     except PasswordRequired:
         result = Extraction(password_required=True)
-    sys.stdout.buffer.write(
-        json.dumps(asdict(result), ensure_ascii=False).encode("utf-8")
-    )
+    with output:
+        output.write(json.dumps(asdict(result), ensure_ascii=False).encode("utf-8"))
