@@ -30,7 +30,7 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@7de2e473a0ea5c3b2a3b86fc1e446248e4d499fb
         with:
-          version: "0.13.15"
+          version: "0.13.16"
           enable-cache: false
       - run: uv run --locked --only-group lint ${{ matrix.tool }} ${{ matrix.args }}
 
@@ -52,7 +52,7 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@7de2e473a0ea5c3b2a3b86fc1e446248e4d499fb
         with:
-          version: "0.13.15"
+          version: "0.13.16"
       - run: uv run --locked playwright install --with-deps --only-shell chromium
       - name: Run pytest
         env:
