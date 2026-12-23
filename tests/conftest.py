@@ -14,7 +14,7 @@ sys.path.insert(0, str(project_root))
 # (모듈 수준에서 초기화되는 외부 서비스 클라이언트용)
 os.environ.setdefault("TAVILY_API_KEY", "test-dummy-key")
 
-pytest_plugins = ("revenue_fixture", "knowledge_fixture")
+pytest_plugins = ("revenue_fixture",)
 
 
 @pytest.fixture
