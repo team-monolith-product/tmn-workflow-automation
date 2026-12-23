@@ -137,7 +137,11 @@ def clean_hwp(text: str) -> str:
         text,
         flags=re.DOTALL,
     )
-    text = re.sub(r"\x0b[^\r\n]{2}\Z", "", text)
+    text = re.sub(
+        r"\A[\u2000-\u7e7e]{2}[ \x00]{4}\x0b|\x0b[\u2000-\u7e7e]{2}[ \x00]{0,4}\Z",
+        "",
+        text,
+    )
     return re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", " ", text).strip()
 
 

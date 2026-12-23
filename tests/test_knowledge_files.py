@@ -780,6 +780,7 @@ def test_hwp_controls_keep_visible_text_and_tabs():
         "\x02捤獥\0\0\0\0\x02공고 제2024-117호\t\0\0\0\0\0\0\t교과서\x1e한글\n\x0b漠杳"
     )
     assert clean_hwp(raw) == "공고 제2024-117호\t교과서 한글"
+    assert clean_hwp("漠杳    \x0b보안 서약서\x0b氠瑢\0\0\0\0") == "보안 서약서"
     assert clean_hwp("漢字 2025\n총액 300,000,000원") == "漢字 2025\n총액 300,000,000원"
 
 
