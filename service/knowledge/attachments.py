@@ -18,9 +18,9 @@ import requests
 from openai import OpenAI, OpenAIError
 
 from service.knowledge.extract_file import (
+    MARKUP,
     MAX_BYTES,
     MAX_CHARS,
-    MARKUP,
     SUPPORTED,
     TEXT,
     Extraction,

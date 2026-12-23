@@ -234,8 +234,10 @@ async def test_same_names_are_told_apart_by_their_messages():
     ]
     tool = get_read_slack_file_tool(SlackThread("D1", "1.0", "1.0", messages))
     listed = await read_live(tool, png(), file="a.png")
-    assert "F1" in listed and "로그인" in listed
-    assert "F2" in listed and "결제" in listed
+    assert "F1" in listed
+    assert "로그인" in listed
+    assert "F2" in listed
+    assert "결제" in listed
     assert (await read_live(tool, png(), file="F1"))[1]["type"] == "image"
 
 
