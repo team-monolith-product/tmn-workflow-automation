@@ -288,7 +288,7 @@ def sync_files(conn: psycopg.Connection, parent: int, files: list[Attachment]) -
         INSERT INTO item (type, parent_id, data_source_id, external_id, url, title, author,
             source_created_at, source_updated_at, raw, raw_text, metadata, content_hash, distill_state)
         SELECT 'file', i.id, i.data_source_id, 'file:' || i.id || ':' || f.key,
-            COALESCE(NULLIF(f.permalink,''), i.url), f.name, i.author,
+            COALESCE(NULLIF(f.permalink,''), i.url), normalize(f.name, NFC), i.author,
             i.source_created_at, i.source_updated_at, jsonb_strip_nulls(jsonb_build_object(
                 'key', f.key, 'block_id', f.block_id)), '', '{"file_state":"extract"}', %s, 'skipped'
         FROM item i CROSS JOIN jsonb_to_recordset(%s) AS f(key text, name text, permalink text, block_id text)

@@ -2,9 +2,11 @@ import base64
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
+import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -145,6 +147,7 @@ class Reading:
     error: str | None = None
     truncated: bool = False
     partial: bool = False
+    names_only: bool = False
 
     @classmethod
     def resume(cls, row: dict[str, Any]) -> "Reading":
@@ -156,6 +159,7 @@ class Reading:
             metadata["pages"],
             truncated=metadata.get("truncated", False),
             partial=metadata.get("partial", False),
+            names_only=metadata.get("names_only", False),
         )
 
     def metadata(self) -> dict[str, Any]:
@@ -164,6 +168,8 @@ class Reading:
             progress["partial"] = True
         if self.truncated:
             progress["truncated"] = True
+        if self.names_only:
+            progress["names_only"] = True
         if self.pages:
             progress["model"] = MODEL
         return progress
@@ -193,32 +199,33 @@ def parse(
     return Extraction(**json.loads(result.stdout))
 
 
+def clean_transcription(text: str) -> str:
+    text = re.sub(r"(?m)^[ \t]*원본 문자층[ \t]*\r?$", "", text)
+    text = unicodedata.normalize("NFC", text.replace("\x00", " ")).strip()
+    return text if any(c.isalnum() for c in text) else ""
+
+
 def transcribe(client: OpenAI, path: Path, check_active: Callable[[], None]) -> str:
     image = base64.b64encode(path.read_bytes()).decode("ascii")
     check_active()
+    native = path.with_suffix(".txt").read_text(encoding="utf8").strip()
+    content = []
+    if native:
+        content.append({"type": "input_text", "text": native})
+    content.append(
+        {
+            "type": "input_image",
+            "detail": "high",
+            "image_url": "data:image/png;base64," + image,
+        }
+    )
     result = client.responses.create(
         model=MODEL,
         store=False,
         reasoning={"effort": "low"},
         max_output_tokens=12000,
         instructions=TRANSCRIBE,
-        input=[
-            {
-                "role": "user",
-                "content": [
-                    {
-                        "type": "input_text",
-                        "text": "원본 문자층\n"
-                        + path.with_suffix(".txt").read_text(encoding="utf8"),
-                    },
-                    {
-                        "type": "input_image",
-                        "detail": "high",
-                        "image_url": "data:image/png;base64," + image,
-                    },
-                ],
-            }
-        ],
+        input=[{"role": "user", "content": content}],
     )
     if result.status != "completed" or any(
         part.type == "refusal"
@@ -227,7 +234,7 @@ def transcribe(client: OpenAI, path: Path, check_active: Callable[[], None]) -> 
         for part in output.content
     ):
         raise ValueError("incomplete")
-    return result.output_text.replace("\x00", " ").strip()
+    return clean_transcription(result.output_text)
 
 
 def read_file(
@@ -248,14 +255,16 @@ def read_file(
     if previous:
         text = previous.raw_text
         partial = previous.partial
+        names_only = previous.names_only
         truncated = previous.truncated
     else:
         native = parse(data, suffix)
         if native.password_required:
             return Reading("password_required")
-        text = native.text[:MAX_CHARS].strip()
+        text = unicodedata.normalize("NFC", native.text)[:MAX_CHARS].strip()
         truncated = len(native.text) > MAX_CHARS
         partial = native.partial
+        names_only = native.names_only
     if suffix in TEXT or suffix == ".hwp":
         return Reading(
             "truncated" if truncated else "indexed" if text else "empty",
@@ -291,9 +300,12 @@ def read_file(
             type(error).__name__,
             truncated=truncated,
             partial=partial,
+            names_only=names_only,
         )
     if more:
         state = "luna"
+    elif names_only and not parts and not truncated:
+        state = "name_only"
     elif partial:
         state = "partial"
     elif truncated:
@@ -307,4 +319,5 @@ def read_file(
         pages,
         truncated=truncated,
         partial=partial,
+        names_only=names_only and more,
     )
