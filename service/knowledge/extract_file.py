@@ -132,15 +132,15 @@ class Extraction:
 
 def clean_hwp(text: str) -> str:
     text = re.sub(
+        r"\A[\u2000-\u7e7e]{2}[ \x00]{4}\x0b|\x0b[\u2000-\u7e7e]{2}[ \x00]{0,4}\Z",
+        "",
+        text,
+    )
+    text = re.sub(
         r"([\x01-\x09\x0b\x0c\x0e-\x17]).{6}\1",
         lambda m: "\t" if m[1] == "\t" else " ",
         text,
         flags=re.DOTALL,
-    )
-    text = re.sub(
-        r"\A[\u2000-\u7e7e]{2}[ \x00]{4}\x0b|\x0b[\u2000-\u7e7e]{2}[ \x00]{0,4}\Z",
-        "",
-        text,
     )
     return re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", " ", text).strip()
 
