@@ -751,6 +751,18 @@ def button(check_id=1, head=HEAD, installation=9):
     }
 
 
+def test_refresh_updates_request_help_once_without_starting_a_review(prompt):
+    assert pr_security.prepare_review(REPO, 5, 9)
+    check = prompt.checks[1]
+    check.output.summary = "기존 안내"
+    assert pr_security.prepare_review(REPO, 5, 9)
+    assert pr_security.prepare_review(REPO, 5, 9)
+    check.edit.assert_called_once()
+    assert check.output.summary == pr_security.REQUEST_HELP
+    assert check.edit.call_args.kwargs["actions"] == [pr_security.REQUEST_ACTION]
+    prompt.model.assert_not_called()
+
+
 def test_placeholder_button_and_result_share_one_check(gate):
     for action in ("opened", "opened", "synchronize", "reopened"):
         assert pr_security.refresh_requested_checks("pull_request", event(action))
@@ -761,6 +773,8 @@ def test_placeholder_button_and_result_share_one_check(gate):
     assert len(args["actions"][0]["identifier"]) <= 20
     assert args["output"]["title"] == pr_security.REQUEST_TITLE
     assert pr_security.REVIEW_COMMAND in args["output"]["summary"]
+    assert pr_security.REVIEW_NOTICE in args["output"]["summary"]
+    assert "/deploy" in args["output"]["summary"]
     assert args["conclusion"] == "action_required"
     assert args["head_sha"] == HEAD
     assert not pr_security.work_once()
@@ -779,7 +793,13 @@ def test_placeholder_button_and_result_share_one_check(gate):
         "completed",
     ]
     assert gate.checks[1].output.title == pr_security.NEEDS_PEER
+    assert (
+        gate.checks[1].edit.call_args_list[0].kwargs["output"]
+        == pr_security.REVIEW_IN_PROGRESS
+    )
     assert gate.checks[1].edit.call_args.kwargs["actions"] == []
+    assert pr_security.prepare_review(REPO, 5, 9)
+    assert gate.checks[1].output.title == pr_security.NEEDS_PEER
     peer_review(gate.pr)
     assert pr_security.refresh_requested_checks("pull_request_review", event())
     assert pr_security.work_once()
@@ -864,8 +884,9 @@ def test_outside_comment_cannot_request_review_or_deploy(gate, command):
     gate.repo.get_issue.assert_not_called()
 
 
+@pytest.mark.parametrize("command", ["review", "deploy"])
 @pytest.mark.parametrize("verdict", ["pass", "hold", "unavailable"])
-def test_check_publishes_terra_summary(gate, verdict):
+def test_check_publishes_terra_summary(gate, verdict, command):
     from service.pr_security_review import CommitSecurityReview
 
     summary = "The server-side authorization relevant to this change is described here."
@@ -873,14 +894,20 @@ def test_check_publishes_terra_summary(gate, verdict):
         head_sha=HEAD, verdict=verdict, summary=summary
     )
 
-    pr_security.enqueue(REPO, 5, BASE, HEAD, 9, 45, "review")
+    pr_security.enqueue(REPO, 5, BASE, HEAD, 9, 45, command)
     assert pr_security.work_once()
     check = gate.checks[1]
-    assert check.output.summary == summary
-    assert check.conclusion == ("success" if verdict == "pass" else "action_required")
-    gate.comment.create_reaction.assert_called_once_with(
-        "+1" if verdict == "pass" else "-1"
+    assert (
+        gate.repo.create_check_run.call_args.kwargs["output"]
+        == pr_security.REVIEW_IN_PROGRESS
     )
+    assert check.output.summary == summary
+    assert check.output.text == pr_security.REVIEW_NOTICE
+    assert check.conclusion == ("success" if verdict == "pass" else "action_required")
+    if command == "review":
+        gate.comment.create_reaction.assert_called_once_with(
+            "+1" if verdict == "pass" else "-1"
+        )
 
 
 @pytest.mark.parametrize("visibility", ["public", "private"])

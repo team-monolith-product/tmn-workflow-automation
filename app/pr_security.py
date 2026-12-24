@@ -26,10 +26,18 @@ REQUEST_ACTION = {
     "description": "현재 PR 커밋을 Terra로 검사합니다.",
     "identifier": "security_review",
 }
-REQUEST_HELP = (
-    f"병합할 준비가 되면 **보안 검사 실행**을 누르세요. CLI에서는 PR 댓글 `{REVIEW_COMMAND}`로도 요청할 수 있습니다. "
-    "개발 배포는 `/deploy`로 요청하세요."
+REVIEW_NOTICE = (
+    "검사할 때마다 비용이 발생합니다. 변경 사항이 같으면 검사를 반복 요청하지 마세요."
 )
+REQUEST_HELP = (
+    f"{REVIEW_NOTICE}\n\n"
+    f"- 병합 직전에 **보안 검사 실행**을 누르거나 PR에 `{REVIEW_COMMAND}` 댓글을 남겨 주세요.\n"
+    "- 개발 배포는 `/deploy`만 요청하세요. 배포 과정에 보안 검사가 포함됩니다."
+)
+REVIEW_IN_PROGRESS = {
+    "title": "검사 중",
+    "summary": "Terra가 현재 커밋을 검토하고 있습니다. 다시 요청하지 말고 결과를 기다려 주세요.",
+}
 LOG = logging.getLogger(__name__)
 IDENTITY = "id=%(id)s"
 AI_PASS = "AI 통과"
@@ -89,6 +97,10 @@ def set_review_reaction(
 
 def requires_peer(check) -> bool:
     return check.status == "completed" and check.output.title in {NEEDS_PEER, PEER_PASS}
+
+
+def awaiting_request(check) -> bool:
+    return check.status == "completed" and check.output.title == REQUEST_TITLE
 
 
 def preflight(repository, pr, token):
@@ -164,7 +176,7 @@ def prepare_review(
                 pr_human_prompt.TITLE,
                 agents_policy.TITLE,
             }
-            if (failure or exempt or was_blocked) and (
+            if (failure or exempt or was_blocked or awaiting_request(check)) and (
                 check.conclusion != conclusion
                 or check.output.title != output["title"]
                 or check.output.summary != output["summary"]
@@ -500,6 +512,7 @@ def process(job) -> None:
                 name="Deploy security review" if deploy else CHECK,
                 head_sha=job["head_sha"],
                 status="in_progress",
+                output=REVIEW_IN_PROGRESS,
                 external_id=f"{job['pr']}/{job['comment_id']}/{job['base_sha']}/{job['head_sha']}",
             )
             update_job(job, "check_id=%(cid)s", cid=check.id)
@@ -521,16 +534,9 @@ def process(job) -> None:
                 complete(job, active=False)
                 return
 
-        waiting = check.status == "completed" and check.output.title == REQUEST_TITLE
+        waiting = awaiting_request(check)
         if waiting:
-            check.edit(
-                status="in_progress",
-                actions=[],
-                output={
-                    "title": "검사 중",
-                    "summary": "Terra가 현재 커밋을 검토하고 있습니다.",
-                },
-            )
+            check.edit(status="in_progress", actions=[], output=REVIEW_IN_PROGRESS)
 
         if check.status == "completed" and not waiting:
             title = check.output.title
@@ -560,7 +566,11 @@ def process(job) -> None:
             check.edit(
                 status="completed",
                 conclusion="success" if passed or approved else "action_required",
-                output={"title": title, "summary": summary[:60000]},
+                output={
+                    "title": title,
+                    "summary": summary[:60000],
+                    "text": REVIEW_NOTICE,
+                },
                 actions=[],
             )
             if comment_id is not None:
