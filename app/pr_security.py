@@ -52,14 +52,13 @@ PEER_PASS = "동료 승인"
 NEEDS_PEER = "작성자 외 1명의 최신 커밋 승인이 필요합니다."
 
 
-def enqueue(
+def enqueue_deploy(
     repository: str,
     pr: int,
     base: str,
     head: str,
     installation: int,
     comment: int,
-    command: str,
 ) -> None:
     if (
         not re.fullmatch(r"team-monolith-product/[\w.-]+", repository)
@@ -68,31 +67,27 @@ def enqueue(
             type(value) is not int or value <= 0
             for value in (installation, pr, comment)
         )
-        or command not in {"review", "deploy"}
     ):
         raise ValueError("Invalid PR security request")
     with connect() as db:
-        if command == "deploy":
-            db.execute(
-                "SELECT pg_advisory_xact_lock(hashtextextended(%s,1))",
-                (json.dumps([repository, pr]),),
-            )
-            if db.execute(
-                "SELECT 1 FROM pr_security_job WHERE active AND command='deploy' AND "
-                + SAME_CHANGE,
-                dict(
-                    repository=repository,
-                    pr=pr,
-                    installation=installation,
-                    base_sha=base,
-                    head_sha=head,
-                ),
-            ).fetchone():
-                return
+        db.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended(%s,1))",
+            (json.dumps([repository, pr]),),
+        )
         db.execute(
             "INSERT INTO pr_security_job(repository,pr,base_sha,head_sha,installation,comment_id,command) "
-            "VALUES (%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(repository,comment_id) DO NOTHING",
-            (repository, pr, base, head, installation, comment, command),
+            "SELECT %(repository)s,%(pr)s,%(base_sha)s,%(head_sha)s,%(installation)s,%(comment)s,'deploy' "
+            "WHERE NOT EXISTS (SELECT 1 FROM pr_security_job WHERE active AND command='deploy' AND "
+            + SAME_CHANGE
+            + ") ON CONFLICT(repository,comment_id) DO NOTHING",
+            dict(
+                repository=repository,
+                pr=pr,
+                base_sha=base,
+                head_sha=head,
+                installation=installation,
+                comment=comment,
+            ),
         )
 
 
@@ -155,28 +150,27 @@ def prepare_review(
             (json.dumps([repository, number]),),
         )
         repo = github.get_repo(repository, lazy=True)
-        if (button_id is not None or comment_id is not None) and not may_request(
-            repo, actor
-        ):
+        requested = button_id is not None or comment_id is not None
+        if requested and not may_request(repo, actor):
             return False
         pr = repo.get_pull(number)
         if pr.state != "open":
             return False
-        previous = db.execute(
-            "SELECT check_id,head_sha,base_ref FROM pr_security_prompt "
-            "WHERE repository=%s AND pr=%s AND installation=%s",
+        row = db.execute(
+            "SELECT p.check_id,p.head_sha,p.base_ref,j.base_sha,j.active FROM pr_security_prompt p "
+            "LEFT JOIN pr_security_job j USING (check_id) "
+            "WHERE p.repository=%s AND p.pr=%s AND p.installation=%s",
             (repository, number, installation),
         ).fetchone()
-        changed = (
-            previous["head_sha"] != pr.head.sha
-            if previous
-            else pushed_head == pr.head.sha
-        )
-        row = (
-            previous
-            if previous and not changed and previous["base_ref"] == pr.base.ref
-            else None
-        )
+        changed = row["head_sha"] != pr.head.sha if row else pushed_head == pr.head.sha
+        if row and (
+            changed
+            or row["base_ref"] != pr.base.ref
+            or row["check_id"] == replace_id
+            or row["active"] is False
+            or row["base_sha"] not in (None, pr.base.sha)
+        ):
+            row = None
         if button_id is not None and (not row or row["check_id"] != button_id):
             return False
         exempt = pr_self_review.is_renovate(pr)
@@ -189,13 +183,8 @@ def prepare_review(
             conclusion = "action_required"
             output = {"title": REQUEST_TITLE, "summary": REQUEST_HELP}
         actions = [REQUEST_ACTION] if conclusion == "action_required" else []
-        check = (
-            repo.get_check_run(row["check_id"])
-            if row and row["check_id"] != replace_id
-            else None
-        )
+        check = repo.get_check_run(row["check_id"]) if row else None
         if check is not None and not (failure and requires_peer(check)):
-            check_id = check.id
             was_blocked = check.conclusion == "failure" and check.output.title in {
                 pr_human_prompt.TITLE,
                 agents_policy.TITLE,
@@ -220,23 +209,17 @@ def prepare_review(
                 output=output,
                 actions=actions,
             )
-            check_id = check.id
             db.execute(
                 "INSERT INTO pr_security_prompt(repository,pr,head_sha,base_ref,installation,check_id) "
                 "VALUES (%s,%s,%s,%s,%s,%s) ON CONFLICT(repository,pr) DO UPDATE SET "
                 "head_sha=excluded.head_sha,base_ref=excluded.base_ref,installation=excluded.installation,check_id=excluded.check_id",
-                (repository, number, pr.head.sha, pr.base.ref, installation, check_id),
+                (repository, number, pr.head.sha, pr.base.ref, installation, check.id),
             )
-        if not row or (button_id is None and comment_id is None) or exempt:
+        if not row or not requested or exempt:
             pr_self_review.sync_check(repo, pr, exempt=exempt, reset=changed)
         if (exempt or failure) and comment_id is not None:
             set_review_reaction(repo, number, comment_id, "+1" if exempt else "-1")
-        if exempt or failure or (button_id is None and comment_id is None):
-            return True
-        used = db.execute(
-            "SELECT 1 FROM pr_security_job WHERE check_id=%s", (check_id,)
-        ).fetchone()
-        if used and button_id is not None:
+        if exempt or failure or not requested:
             return True
         inserted = db.execute(
             "INSERT INTO pr_security_job(repository,pr,base_sha,head_sha,base_ref,installation,comment_id,command,check_id) "
@@ -249,7 +232,7 @@ def prepare_review(
                 pr.base.ref,
                 installation,
                 comment_id,
-                None if used else check_id,
+                check.id,
             ),
         )
         if comment_id is not None and inserted.rowcount:
@@ -396,8 +379,7 @@ def queue_request(installation: int, inputs: dict[str, str]) -> None:
 
     repository = inputs["repository"]
     number = int(inputs["issue_number"])
-    deploy = inputs["command"] == "deploy"
-    if not deploy:
+    if inputs["command"] == "review":
         prepare_review(
             repository,
             number,
@@ -406,6 +388,8 @@ def queue_request(installation: int, inputs: dict[str, str]) -> None:
             actor=inputs["actor"],
         )
         return
+    if inputs["command"] != "deploy":
+        raise ValueError("Invalid PR security request")
     permissions = {"pull_requests": "read", "contents": "read"}
     token = authenticated(installation, repository, permissions)
     with Github(auth=Auth.Token(token), timeout=12) as github:
@@ -424,14 +408,13 @@ def queue_request(installation: int, inputs: dict[str, str]) -> None:
                 installation, inputs, "couldn't find remote ref refs/heads/develop"
             )
             return
-        enqueue(
+        enqueue_deploy(
             repository,
             number,
             base,
             pr.head.sha,
             installation,
             int(inputs["comment_id"]),
-            inputs["command"],
         )
 
 
@@ -682,7 +665,7 @@ def work_once() -> bool:
             job = lock.execute(
                 "SELECT * FROM pr_security_job WHERE "
                 + IDENTITY
-                + " AND dirty AND next_run<=now()",
+                + " AND active AND dirty AND next_run<=now()",
                 item,
             ).fetchone()
             if job is None:
