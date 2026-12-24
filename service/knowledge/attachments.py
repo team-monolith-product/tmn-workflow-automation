@@ -218,12 +218,11 @@ def transcribe(
         instructions=TRANSCRIBE,
         input=[{"role": "user", "content": content}],
     )
+    reason = None
     if result.status != "completed":
         reason = getattr(result.incomplete_details, "reason", None)
         if reason not in {"content_filter", "max_output_tokens"}:
             raise ValueError("incomplete")
-    else:
-        reason = None
     if any(
         part.type == "refusal"
         for output in result.output
@@ -304,6 +303,7 @@ def read_file(
     parts = [previous.llm_text] if previous and previous.llm_text else []
     size = len(parts[0]) if parts else 0
     omissions = dict(previous.omissions) if previous and previous.omissions else {}
+    failure = None
     try:
         with TemporaryDirectory() as folder:
             batch = parse(data, suffix, folder=Path(folder), start=pages)
@@ -325,20 +325,11 @@ def read_file(
                     more = False
                     break
     except (OpenAIError, subprocess.SubprocessError, ValueError) as error:
-        return Reading(
-            "luna",
-            text,
-            "\n".join(parts) or None,
-            pages,
-            type(error).__name__,
-            truncated=truncated,
-            partial=partial,
-            names_only=names_only,
-            omissions=omissions or None,
-        )
+        failure = type(error).__name__
+        more = True
     if more:
         state = "luna"
-    elif names_only and not parts and not truncated:
+    elif names_only and not parts and not truncated and not omissions:
         state = "name_only"
     elif partial:
         state = "partial"
@@ -349,8 +340,9 @@ def read_file(
     return Reading(
         state,
         text,
-        "\n".join(parts)[:MAX_CHARS],
+        "\n".join(parts)[:MAX_CHARS] or None,
         pages,
+        error=failure,
         truncated=truncated,
         partial=partial,
         names_only=names_only and more,

@@ -799,6 +799,27 @@ def test_archive_resumes_with_or_without_ocr(ocr):
     assert "names_only" not in result.metadata()
 
 
+def test_archive_omission_survives_resume():
+    from service.extract_file import Extraction
+
+    previous = Reading(
+        "luna",
+        "scan.png",
+        pages=5,
+        partial=True,
+        names_only=True,
+        omissions={"1": "content_filter"},
+    )
+    with patch("service.knowledge.attachments.download", return_value=b"zip"), patch(
+        "service.knowledge.attachments.parse", return_value=Extraction()
+    ):
+        result = read_file(
+            Attachment("batch.zip", ""), Mock(), check_active=Mock(), previous=previous
+        )
+    assert result.state == "partial"
+    assert result.omissions == previous.omissions
+
+
 def test_parser_protocol_separates_stdout_diagnostics():
     import subprocess
     import sys
@@ -906,14 +927,20 @@ def test_page_errors_do_not_erase_text_or_block_later_pages():
     assert luna.responses.create.call_count == 5
 
 
-def test_new_page_progress_resets_failure_count(db):
+@pytest.mark.parametrize(("stage", "pages"), [("extract", 0), ("luna", 6)])
+def test_progress_resets_failure_count(db, stage, pages):
     slack_parent(db, "large.pdf")
+    metadata = {"file_state": stage, "attempt": 3}
+    if stage == "luna":
+        metadata["pages"] = 5
     db.execute(
-        """UPDATE item SET metadata='{"file_state":"luna","pages":5,"attempt":3}' WHERE type='file'"""
+        "UPDATE item SET metadata=%s::jsonb WHERE type='file'", (json.dumps(metadata),)
     )
     with patch(
         "scripts.index_knowledge_files.read_file",
-        return_value=Reading("luna", "native", "read", 6, "TimeoutError"),
+        return_value=Reading(
+            "luna", "native", "read" if pages else None, pages, "TimeoutError"
+        ),
     ):
         assert process(db, Mock(), next_job(db), Mock())
     metadata = db.execute("SELECT metadata FROM item WHERE type='file'").fetchone()[
@@ -921,7 +948,7 @@ def test_new_page_progress_resets_failure_count(db):
     ]
     assert metadata["file_state"] == "luna"
     assert metadata["attempt"] == 1
-    assert metadata["pages"] == 6
+    assert metadata["pages"] == pages
     assert "retry_at" in metadata
 
 

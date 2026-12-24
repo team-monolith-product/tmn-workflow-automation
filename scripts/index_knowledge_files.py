@@ -28,6 +28,8 @@ from service.knowledge.notion_events import resolve_root
 from service.notion_markdown import page_to_markdown
 from service.notion_transport import get_notion_client
 
+RETRY_DELAYS = (60, 600, 3600)
+
 PENDING = """
 SELECT i.id, i.indexed_at
 FROM item i JOIN data_source d ON d.id = i.data_source_id
@@ -112,6 +114,7 @@ def process(
     attempt = metadata.pop("attempt", 0)
     metadata.pop("retry_at", None)
     metadata.pop("error", None)
+    metadata.pop("failed_stage", None)
     result = None
     files = None
     error = None
@@ -152,14 +155,16 @@ def process(
         error = type(exc).__name__
 
     if error:
-        if result and result.pages > row["metadata"].get("pages", 0):
+        if result and (
+            result.state != job or result.pages > row["metadata"].get("pages", 0)
+        ):
             attempt = 0
         attempt += 1
         metadata.update(error=error, attempt=attempt)
-        if attempt < 4:
-            metadata["retry_at"] = int(time.time()) + (60, 600, 3600)[attempt - 1]
+        if attempt <= len(RETRY_DELAYS):
+            metadata["retry_at"] = int(time.time()) + RETRY_DELAYS[attempt - 1]
         else:
-            metadata.update(file_state="failed", failed_stage=job)
+            metadata.update(file_state="failed", failed_stage=metadata["file_state"])
         print(f"첨부파일 색인 실패 item={item['id']} attempt={attempt} error={error}")
 
     with conn.transaction():
