@@ -14,16 +14,14 @@
 import json
 import threading
 from collections.abc import Callable
-from concurrent.futures import Future
 from copy import deepcopy
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Any
 
 from cachetools import TTLCache, cached
 from notion_client import Client
 
 from service.knowledge.attachments import Attachment, notion_files
-from service.knowledge.ingest import compute_content_hash
 
 # 노션이 페이지 제목을 담는 프로퍼티는 타입이 "title"인 것 하나뿐이고 이름은
 # 데이터베이스마다 다르다. 이름으로 찾을 수 없어 타입으로 찾는다.
@@ -84,32 +82,6 @@ def parent_ref(node: dict[str, Any]) -> tuple[str, str] | None:
     return kind, parent[kind]
 
 
-_inflight: dict[tuple[Callable[[str], dict[str, Any]], str], Future[dict[str, Any]]] = (
-    {}
-)
-_inflight_lock = threading.Lock()
-
-
-def retrieve_node(get: Callable[[str], dict[str, Any]], node_id: str) -> dict[str, Any]:
-    key = (get, node_id)
-    pending: Future[dict[str, Any]] = Future()
-    with _inflight_lock:
-        existing = _inflight.setdefault(key, pending)
-    if existing is not pending:
-        return existing.result()
-    try:
-        node = get(node_id)
-    except BaseException as exc:
-        pending.set_exception(exc)
-        raise
-    else:
-        pending.set_result(node)
-        return node
-    finally:
-        with _inflight_lock:
-            del _inflight[key]
-
-
 def build_fetch_node(
     client: Client, cache: dict[str, dict[str, Any] | None]
 ) -> Callable[[str, str], dict[str, Any] | None]:
@@ -140,7 +112,7 @@ def build_fetch_node(
         if node_id not in cache:
             get = retrieve.get(kind)
             try:
-                cache[node_id] = retrieve_node(get, node_id) if get else None
+                cache[node_id] = get(node_id) if get else None
             except Exception:
                 cache[node_id] = None
         return cache[node_id]
@@ -263,7 +235,6 @@ def build_page_row(
     data_source_id: int,
     page: dict[str, Any],
     markdown: str,
-    distill_delay_seconds: int,
     user_emails: dict[str, str],
     files: list[Attachment] | None = None,
 ) -> dict[str, Any]:
@@ -277,7 +248,6 @@ def build_page_row(
         data_source_id: 최상위 항목에 대응하는 data_source.id
         page: 노션 page 객체
         markdown: 페이지 본문을 마크다운으로 바꾼 것
-        distill_delay_seconds: 마지막 편집 이후 정제를 미룰 시간
         user_emails: 노션 사용자 ID → 이메일
 
     Returns:
@@ -317,10 +287,6 @@ def build_page_row(
             },
             ensure_ascii=False,
         ),
-        "content_hash": compute_content_hash(raw_text),
-        # 노션에는 봇 단독 스레드에 대응하는 것이 없다. 페이지는 사람이 쓴다.
-        "distill_state": "pending",
-        "distill_after": last_edited + timedelta(seconds=distill_delay_seconds),
     }
 
 

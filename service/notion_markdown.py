@@ -4,6 +4,7 @@ import re
 from typing import Any
 
 from notion_client import Client
+from notion_client.errors import APIErrorCode, APIResponseError
 from notion_to_md import NotionToMarkdown
 from notion_to_md.utils import md
 from notion_to_md.utils.notion import get_block_children
@@ -46,6 +47,21 @@ def _table_to_markdown(converter: NotionToMarkdown, block: dict[str, Any]) -> st
     return md.table(rows) if rows else ""
 
 
+class _IndexMarkdown(NotionToMarkdown):
+    def block_list_to_markdown(self, blocks=None, total_pages=None, md_blocks=None):
+        result = [] if md_blocks is None else md_blocks
+        for block in blocks or []:
+            try:
+                super().block_list_to_markdown([block], total_pages, result)
+            except APIResponseError as error:
+                if error.code != APIErrorCode.ObjectNotFound or not block.get(
+                    "synced_block", {}
+                ).get("synced_from"):
+                    raise
+                print(f"Notion 동기화 원본 조회 불가 block={block['id']}")
+        return result
+
+
 def page_to_markdown(
     client: Client, page_id: str, *, file_blocks: list[dict[str, Any]] | None = None
 ) -> str:
@@ -58,7 +74,9 @@ def page_to_markdown(
     Returns:
         str: 페이지 본문의 마크다운
     """
-    converter = NotionToMarkdown(notion_client=client)
+    converter = (_IndexMarkdown if file_blocks is not None else NotionToMarkdown)(
+        notion_client=client
+    )
 
     def render_file(block: dict[str, Any]) -> str | None:
         content = block[block["type"]]

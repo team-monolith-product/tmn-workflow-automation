@@ -18,8 +18,7 @@ SCHEMA_GUIDE = """
 - data_source(id, source, external_id, name, enabled): 데이터 출처.
   source는 출처 유형, external_id는 해당 출처의 식별자.
 - item(id, type, parent_id, data_source_id, external_id, url, title, author, source_created_at,
-  source_updated_at, raw jsonb, raw_text, llm_text, char_len, distilled jsonb,
-  distilled_text, metadata jsonb, indexed_at): 수집 항목.
+  source_updated_at, raw jsonb, raw_text, llm_text, char_len, metadata jsonb, indexed_at): 수집 항목.
   type은 slack_thread, notion_page, drive_sheet, file이다. 파일은 별도 행이며 parent_id가 원글의 item.id다.
   파일의 title은 파일명, raw_text는 원본 문자층, llm_text는 이미지에서 판독한 글자다. metadata->>'file_state'가 처리 상태다. partial은 일부 항목 누락, truncated는 길이 제한을 뜻한다.
   출처는 data_source_id로 연결해 enabled가 true인 항목을 조회한다.

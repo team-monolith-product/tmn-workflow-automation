@@ -28,6 +28,7 @@ dependencies = [
     "md2notionpage",
     "notion-client==2.7.0",
     "notion-to-md-py",
+    "olefile>=0.47",
     "openai",
     "openpyxl",
     "pandas",

@@ -2,14 +2,16 @@ import io
 import json
 import os
 import re
+import subprocess
 import sys
+import threading
 import unicodedata
 import zipfile
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
     import pymupdf
@@ -23,6 +25,14 @@ OFFICE = {".docx", ".pptx", ".xlsx"}
 SUPPORTED = IMAGES | TEXT | OFFICE | {".pdf", ".hwp", ".hwpx", ".zip"}
 MARKUP = {".html", ".htm", ".svg"}
 ARCHIVE_MEMBERS = (SUPPORTED - {".zip"}) | MARKUP | {".sql", ".js", ".py"}
+
+
+class UnsupportedFormat(Exception):
+    pass
+
+
+class FileLimit(OverflowError):
+    pass
 
 
 class PasswordRequired(Exception):
@@ -58,7 +68,7 @@ def _check_archive(archive: zipfile.ZipFile) -> None:
         len(archive.filelist) > 5000
         or sum(entry.file_size for entry in archive.filelist) > 300 * 1024 * 1024
     ):
-        raise ValueError("archive limit")
+        raise FileLimit
 
 
 def _slide_text(shapes: "GroupShapes | SlideShapes") -> Iterator[str]:
@@ -72,6 +82,31 @@ def _slide_text(shapes: "GroupShapes | SlideShapes") -> Iterator[str]:
         elif shape.has_table:
             for row in shape.table.rows:
                 yield "\t".join(cell.text for cell in row.cells)
+
+
+def _xlsx(content: bytes) -> str:
+    from openpyxl import load_workbook
+
+    book = load_workbook(
+        io.BytesIO(content), read_only=True, data_only=True, keep_links=False
+    )
+    try:
+        output = io.StringIO()
+        for sheet in book:
+            sheet.reset_dimensions()
+            output.write(f"[{sheet.title}]\n")
+            for row in sheet.values:
+                output.write(
+                    "\t".join(
+                        "" if value is None else str(value) for value in row
+                    ).rstrip()
+                    + "\n"
+                )
+                if output.tell() > MAX_CHARS:
+                    return output.getvalue()
+        return output.getvalue()
+    finally:
+        book.close()
 
 
 def _office(content: bytes, suffix: str) -> str:
@@ -98,27 +133,19 @@ def _office(content: bytes, suffix: str) -> str:
                 parts.append(slide.notes_slide.notes_text_frame.text)
         return "\n".join(parts)
 
-    from openpyxl import load_workbook
-
-    book = load_workbook(
-        io.BytesIO(content), read_only=True, data_only=True, keep_links=False
-    )
     try:
-        output = io.StringIO()
-        for sheet in book:
-            output.write(f"[{sheet.title}]\n")
-            for row in sheet.values:
-                output.write(
-                    "\t".join(
-                        "" if value is None else str(value) for value in row
-                    ).rstrip()
-                    + "\n"
-                )
-                if output.tell() > MAX_CHARS:
-                    return output.getvalue()
-        return output.getvalue()
-    finally:
-        book.close()
+        return _xlsx(content)
+    except ValueError as error:
+        if "could not read stylesheet" not in str(error):
+            raise
+    output = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(content)) as source, zipfile.ZipFile(
+        output, "w", zipfile.ZIP_DEFLATED
+    ) as dest:
+        for entry in source.filelist:
+            if entry.filename != "xl/styles.xml":
+                dest.writestr(entry.filename, source.read(entry))
+    return _xlsx(output.getvalue())
 
 
 @dataclass(frozen=True)
@@ -126,8 +153,50 @@ class Extraction:
     text: str = ""
     partial: bool = False
     more: bool = False
-    password_required: bool = False
     names_only: bool = False
+    blocked: Literal["name_only", "password_required", "too_large"] | None = None
+
+
+def read_bounded(chunks: Iterable[bytes]) -> bytes:
+    data = bytearray()
+    for chunk in chunks:
+        if len(data) + len(chunk) > MAX_BYTES:
+            raise OverflowError
+        data.extend(chunk)
+    return bytes(data)
+
+
+_parse_slots = threading.BoundedSemaphore(3)
+
+
+def parse(
+    data: bytes,
+    suffix: str,
+    *,
+    folder: Path | None = None,
+    start: int = 0,
+    members: frozenset[str] | None = None,
+) -> Extraction:
+    if len(data) > MAX_BYTES:
+        raise OverflowError
+    args = [str(folder), str(start)] if folder is not None else []
+    if members is not None:
+        args = [",".join(sorted(members))]
+    with _parse_slots:
+        result = subprocess.run(
+            [sys.executable, "-m", "service.extract_file", suffix, *args],
+            cwd=Path(__file__).resolve().parents[1],
+            input=data,
+            capture_output=True,
+            check=True,
+            timeout=90,
+            env={
+                k: v
+                for k, v in os.environ.items()
+                if k in {"PATH", "LANG", "LD_LIBRARY_PATH", "SYSTEMROOT", "TEMP", "TMP"}
+            },
+        )
+    return Extraction(**json.loads(result.stdout))
 
 
 def clean_hwp(text: str) -> str:
@@ -145,7 +214,7 @@ def clean_hwp(text: str) -> str:
     return re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", " ", text).strip()
 
 
-def _archive(archive: zipfile.ZipFile) -> Extraction:
+def _archive(archive: zipfile.ZipFile, members: frozenset[str] | None) -> Extraction:
     parts = []
     size = 0
     partial = False
@@ -159,8 +228,12 @@ def _archive(archive: zipfile.ZipFile) -> Extraction:
         ):
             continue
         ext = Path(name).suffix.lower()
-        parts.append(name)
-        size += len(name) + 1
+        if members is not None:
+            if ext not in members:
+                continue
+        else:
+            parts.append(name)
+            size += len(name) + 1
         if size > MAX_CHARS + 1:
             break
         if ext not in ARCHIVE_MEMBERS or info.file_size > MAX_BYTES:
@@ -188,7 +261,44 @@ def _archive(archive: zipfile.ZipFile) -> Extraction:
     )
 
 
-def extract(content: bytes, suffix: str) -> Extraction:
+def file_format(content: bytes, suffix: str) -> str:
+    if suffix in {".hwp", ".hwpx"}:
+        if content.startswith(b"PK\x03\x04"):
+            return ".hwpx"
+        if content.startswith(b"\xd0\xcf\x11\xe0"):
+            return ".hwp"
+
+    return suffix
+
+
+def _hwp(content: bytes) -> str:
+    from gethwp import get_compression_flag, get_section_ids, read_section
+    from olefile import OleFileIO
+
+    with OleFileIO(io.BytesIO(content)) as ole:
+        header = ole.openstream("FileHeader").read(40)
+        if not header.startswith(b"HWP Document File") or len(header) < 40:
+            raise UnsupportedFormat
+        if header[36] & 2:
+            raise PasswordRequired
+        compressed = get_compression_flag(ole)
+        sections = get_section_ids(ole)
+        if not sections:
+            raise UnsupportedFormat
+        return clean_hwp("\n".join(read_section(ole, i, compressed) for i in sections))
+
+
+def extract(
+    content: bytes, suffix: str, members: frozenset[str] | None = None
+) -> Extraction:
+    suffix = file_format(content, suffix)
+    if suffix in OFFICE and content.startswith(b"\xd0\xcf\x11\xe0"):
+        from olefile import OleFileIO
+
+        with OleFileIO(io.BytesIO(content)) as ole:
+            if ole.exists("EncryptedPackage") and ole.exists("EncryptionInfo"):
+                raise PasswordRequired
+            raise UnsupportedFormat
     if suffix in TEXT:
         try:
             return Extraction(content.decode("utf-8-sig"))
@@ -202,28 +312,29 @@ def extract(content: bytes, suffix: str) -> Extraction:
         with zipfile.ZipFile(io.BytesIO(content)) as archive:
             _check_archive(archive)
             if suffix == ".zip":
-                return _archive(archive)
+                return _archive(archive, members)
     if suffix in OFFICE:
         return Extraction(_office(content, suffix))
-    if suffix in {".hwp", ".hwpx"}:
+    if suffix == ".hwp":
+        if content.startswith(b"HWP Document File "):
+            raise UnsupportedFormat
+        return Extraction(_hwp(content))
+    if suffix == ".hwpx":
         from tempfile import TemporaryDirectory
 
-        from gethwp import read_hwp, read_hwpx
+        from gethwp import read_hwpx
 
         with TemporaryDirectory() as temp:
             path = Path(temp) / ("file" + suffix)
             path.write_bytes(content)
-            return Extraction(
-                clean_hwp(read_hwp(str(path)))
-                if suffix == ".hwp"
-                else read_hwpx(str(path))
-            )
+            return Extraction(read_hwpx(str(path)))
     raise ValueError(suffix)
 
 
 def render_pages(
     content: bytes, suffix: str, start: int = 0
 ) -> Iterator[tuple[bytes, str] | None]:
+    suffix = file_format(content, suffix)
     if suffix == ".pdf":
         import pymupdf
 
@@ -238,7 +349,10 @@ def render_pages(
         from PIL import Image
 
         with Image.open(io.BytesIO(content)) as image:
-            image.thumbnail((1500, 1500))
+            if image.width * image.height > 80_000_000:
+                image.thumbnail((1500, 1500), Image.Resampling.NEAREST)
+            else:
+                image.thumbnail((1500, 1500))
             output = io.BytesIO()
             image.convert("RGB").save(output, "PNG")
             yield output.getvalue(), ""
@@ -295,8 +409,9 @@ if __name__ == "__main__":
     os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
     data = sys.stdin.buffer.read(MAX_BYTES + 1)
     try:
-        if len(sys.argv) == 2:
-            native = extract(data, sys.argv[1])
+        if len(sys.argv) <= 3:
+            members = frozenset(sys.argv[2].split(",")) if len(sys.argv) == 3 else None
+            native = extract(data, sys.argv[1], members)
             result = Extraction(
                 native.text.replace("\x00", " ")[: MAX_CHARS + 1],
                 partial=native.partial,
@@ -306,7 +421,11 @@ if __name__ == "__main__":
             result = render_batch(
                 data, sys.argv[1], Path(sys.argv[2]), int(sys.argv[3])
             )
+    except UnsupportedFormat:
+        result = Extraction(blocked="name_only")
+    except FileLimit:
+        result = Extraction(blocked="too_large")
     except PasswordRequired:
-        result = Extraction(password_required=True)
+        result = Extraction(blocked="password_required")
     with output:
         output.write(json.dumps(asdict(result), ensure_ascii=False).encode("utf-8"))
