@@ -9,9 +9,8 @@ Socket Mode 이벤트와 워크스페이스 Export 백필이 같은 함수를 �
 부모와 형제를 다시 가져와 행을 통째로 덮어씁니다.
 """
 
-import hashlib
 import json
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Any
 
 import psycopg
@@ -24,15 +23,13 @@ INSERT INTO item (
     data_source_id, external_id, type,
     url, title, author,
     source_created_at, source_updated_at,
-    raw, raw_text, metadata, content_hash,
-    distill_state, distill_after
+    raw, raw_text, metadata
 )
 VALUES (
     %(data_source_id)s, %(external_id)s, %(type)s,
     %(url)s, %(title)s, %(author)s,
     %(source_created_at)s, %(source_updated_at)s,
-    %(raw)s, %(raw_text)s, %(metadata)s, %(content_hash)s,
-    %(distill_state)s, %(distill_after)s
+    %(raw)s, %(raw_text)s, %(metadata)s
 )
 ON CONFLICT (data_source_id, external_id) DO UPDATE SET
     url               = EXCLUDED.url,
@@ -41,21 +38,6 @@ ON CONFLICT (data_source_id, external_id) DO UPDATE SET
     raw               = EXCLUDED.raw,
     raw_text          = EXCLUDED.raw_text,
     metadata          = EXCLUDED.metadata,
-    content_hash      = EXCLUDED.content_hash,
-    -- 내용이 그대로면 정제 상태를 건드리지 않는다. 이벤트 재전송이나 Export
-    -- 재적재로 이미 끝난 정제를 다시 돌리지 않기 위해서다. 내용이 바뀌면
-    -- 새로 판정한 상태를 따른다. 봇 단독 스레드에 사람 답글이 달리면
-    -- skipped에서 pending으로 승격되는 경로가 이것이다.
-    distill_state     = CASE
-                            WHEN item.content_hash = EXCLUDED.content_hash
-                            THEN item.distill_state
-                            ELSE EXCLUDED.distill_state
-                        END,
-    distill_after     = CASE
-                            WHEN item.content_hash = EXCLUDED.content_hash
-                            THEN item.distill_after
-                            ELSE EXCLUDED.distill_after
-                        END,
     indexed_at        = clock_timestamp()
 RETURNING id, (xmax = 0) AS inserted
 """
@@ -136,21 +118,6 @@ def build_raw_text(messages: list[dict[str, Any]], user_emails: dict[str, str]) 
     )
 
 
-def compute_content_hash(raw_text: str) -> str:
-    """내용 변경 판정에 쓸 해시를 계산합니다.
-
-    Socket Mode 이벤트는 재전송될 수 있고 Export 백필은 이미 적재한 스레드를
-    다시 훑습니다. 내용이 같으면 정제를 다시 돌리지 않으려고 씁니다.
-
-    Args:
-        raw_text: build_raw_text 결과
-
-    Returns:
-        str: sha256 hex digest
-    """
-    return hashlib.sha256(raw_text.encode("utf-8")).hexdigest()
-
-
 def strip_redundant(message: dict[str, Any]) -> dict[str, Any]:
     """raw로 보관하기 전에 중복 필드를 뺍니다.
 
@@ -180,7 +147,6 @@ def build_thread_row(
     channel_id: str,
     messages: list[dict[str, Any]],
     workspace_domain: str,
-    distill_delay_seconds: int,
     user_emails: dict[str, str],
 ) -> dict[str, Any]:
     """스레드 메시지 목록을 item 행으로 정규화합니다.
@@ -190,7 +156,6 @@ def build_thread_row(
         channel_id: Slack 채널 ID
         messages: conversations.replies 순서 그대로의 메시지 목록. 첫 항목이 부모
         workspace_domain: permalink 구성용 워크스페이스 도메인
-        distill_delay_seconds: 마지막 활동 이후 정제를 미룰 시간
         user_emails: Slack UID → 이메일 매핑
 
     Returns:
@@ -203,11 +168,6 @@ def build_thread_row(
     raw_text = build_raw_text(messages, user_emails)
     participants = sorted({author_of(message, user_emails) for message in messages})
     last_activity = _ts_to_datetime(last_ts)
-
-    # 봇 단독 스레드는 원천 시스템에 이미 전산화된 레코드의 렌더라 정제하지
-    # 않는다. 어휘 검색은 raw_text로 그대로 되고, 사람 답글이 달리면
-    # content_hash가 바뀌며 pending으로 승격된다.
-    has_human = any(not participant.startswith("bot:") for participant in participants)
 
     return {
         "type": "slack_thread",
@@ -226,7 +186,6 @@ def build_thread_row(
             [strip_redundant(message) for message in messages], ensure_ascii=False
         ),
         "raw_text": raw_text,
-        # 소스별 필드. index_score의 입력이고 검색 경로는 산출된 점수만 본다.
         "metadata": json.dumps(
             {
                 "channel_id": channel_id,
@@ -236,9 +195,6 @@ def build_thread_row(
             },
             ensure_ascii=False,
         ),
-        "content_hash": compute_content_hash(raw_text),
-        "distill_state": "pending" if has_human else "skipped",
-        "distill_after": last_activity + timedelta(seconds=distill_delay_seconds),
     }
 
 
@@ -286,11 +242,11 @@ def sync_files(conn: psycopg.Connection, parent: int, files: list[Attachment]) -
     conn.execute(
         """
         INSERT INTO item (type, parent_id, data_source_id, external_id, url, title, author,
-            source_created_at, source_updated_at, raw, raw_text, metadata, content_hash, distill_state)
+            source_created_at, source_updated_at, raw, raw_text, metadata)
         SELECT 'file', i.id, i.data_source_id, 'file:' || i.id || ':' || f.key,
             COALESCE(NULLIF(f.permalink,''), i.url), normalize(f.name, NFC), i.author,
             i.source_created_at, i.source_updated_at, jsonb_strip_nulls(jsonb_build_object(
-                'key', f.key, 'block_id', f.block_id)), '', '{"file_state":"extract"}', %s, 'skipped'
+                'key', f.key, 'block_id', f.block_id)), '', '{"file_state":"extract"}'
         FROM item i CROSS JOIN jsonb_to_recordset(%s) AS f(key text, name text, permalink text, block_id text)
         WHERE i.id = %s
         ON CONFLICT (data_source_id, external_id) DO UPDATE SET
@@ -298,7 +254,6 @@ def sync_files(conn: psycopg.Connection, parent: int, files: list[Attachment]) -
         WHERE (item.url, item.title) IS DISTINCT FROM (EXCLUDED.url, EXCLUDED.title)
         """,
         (
-            compute_content_hash(""),
             Jsonb(
                 [
                     {

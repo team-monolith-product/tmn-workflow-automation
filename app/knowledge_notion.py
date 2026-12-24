@@ -19,7 +19,6 @@ from typing import Any
 
 from fastapi import APIRouter, BackgroundTasks, Header, HTTPException, Request, status
 
-from app.knowledge import DISTILL_DELAY_SECONDS
 from service.db import connect
 from service.knowledge.attachments import notion_files
 from service.knowledge.ingest import upsert_item
@@ -95,7 +94,6 @@ def ingest_page(page_id: str) -> str:
                 page=page,
                 markdown=markdown,
                 files=files,
-                distill_delay_seconds=DISTILL_DELAY_SECONDS,
                 user_emails=fetch_user_emails(notion),
             ),
         )

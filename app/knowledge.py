@@ -9,9 +9,6 @@
 next()를 먼저 호출하고 적재는 그 뒤에 합니다. 적재가 실패해도 버그 라우팅이
 이미 끝나 있도록 하기 위해서입니다.
 
-중복 이벤트는 걸러내지 않습니다. item의 (source, external_id) 유니크 제약과
-content_hash 비교로 재전송이 무해하기 때문이고, app.event_dedup의 TTLCache는
-전역 하나를 공유해서 기존 핸들러와 서로를 가로막습니다.
 """
 
 import asyncio
@@ -36,9 +33,6 @@ from service.knowledge.register import (
 from service.slack import slack_users_list
 
 SLACK_WORKSPACE_DOMAIN = "monolith-keb2010.slack.com"
-
-# 스레드가 조용해진 뒤 정제한다. 답글마다 재정제하면 LLM 비용이 감당되지 않는다.
-DISTILL_DELAY_SECONDS = 900
 
 # 사람이 쓴 글이 아니거나 스레드를 다시 읽을 필요가 없는 이벤트
 IGNORED_SUBTYPES = {
@@ -135,7 +129,6 @@ async def ingest_message_event(client: AsyncWebClient, body: dict[str, Any]) -> 
         channel_id=channel_id,
         messages=messages,
         workspace_domain=SLACK_WORKSPACE_DOMAIN,
-        distill_delay_seconds=DISTILL_DELAY_SECONDS,
         user_emails={
             member["id"]: member["profile"]["email"]
             for member in (await slack_users_list(client))["members"]

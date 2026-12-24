@@ -6,11 +6,7 @@ Export로 채웁니다. 비마켓플레이스 앱은 conversations.history의 ra
 분당 1회라 API로는 과거를 훑을 수 없습니다.
 
 Export의 일별 파일을 채널 단위로 모아 thread_ts로 묶고, Socket Mode와 같은
-build_thread_row·upsert_item를 거칩니다. 이메일 정규화도, 봇 단독 스레드를
-skipped로 두는 판정도 같은 함수가 합니다.
-
-content_hash가 같으면 정제 상태를 건드리지 않으므로 여러 번 돌려도, 실시간
-수집과 겹쳐 돌려도 안전합니다.
+build_thread_row·upsert_item를 거칩니다.
 
 사용법:
     python scripts/backfill_knowledge_slack_export.py --export-root ~/repo/slack-export/raw --dry-run
@@ -32,7 +28,6 @@ import psycopg
 from dotenv import load_dotenv
 
 from app.knowledge import (
-    DISTILL_DELAY_SECONDS,
     IGNORED_SUBTYPES,
     SLACK_WORKSPACE_DOMAIN,
 )
@@ -142,7 +137,6 @@ def backfill_channel(
             channel_id=channel_id,
             messages=messages,
             workspace_domain=SLACK_WORKSPACE_DOMAIN,
-            distill_delay_seconds=DISTILL_DELAY_SECONDS,
             user_emails=user_emails,
         )
         inserted += upsert_item(conn, row)["inserted"]

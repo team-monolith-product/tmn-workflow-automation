@@ -7,6 +7,7 @@ from typing import Any
 import psycopg
 from dotenv import load_dotenv
 from notion_client import Client
+from notion_client.errors import APIErrorCode, APIResponseError
 from openai import OpenAI
 from psycopg.types.json import Jsonb
 
@@ -15,24 +16,25 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from service.db import connect
 from service.knowledge.attachments import (
     Attachment,
+    FileUnavailable,
     Reading,
     notion_files,
     read_file,
     slack_files,
 )
-from service.knowledge.ingest import compute_content_hash, sync_files
-from service.knowledge.notion import build_fetch_node, refresh_attachment, retrieve_node
+from service.knowledge.ingest import sync_files
+from service.knowledge.notion import build_fetch_node, refresh_attachment
 from service.knowledge.notion_events import resolve_root
 from service.notion_markdown import page_to_markdown
 from service.notion_transport import get_notion_client
 
-ELIGIBLE = """
+RETRY_DELAYS = (60, 600, 3600)
+
+PENDING = """
 SELECT i.id, i.indexed_at
 FROM item i JOIN data_source d ON d.id = i.data_source_id
 WHERE d.enabled AND i.metadata->>'file_state' IN ('discover','extract','luna')
   AND COALESCE((i.metadata->>'retry_at')::bigint, 0) <= extract(epoch FROM now())
-"""
-PENDING = ELIGIBLE + """
 ORDER BY (i.metadata->>'file_state' = 'discover'), i.indexed_at, i.id LIMIT 30
 """
 
@@ -48,7 +50,7 @@ class Cancelled(Exception):
 
 
 def load_page(client: Client, page_id: str, root_id: str) -> dict[str, Any] | None:
-    page = retrieve_node(client.pages.retrieve, page_id)
+    page = client.pages.retrieve(page_id)
     if page.get("archived") or page.get("in_trash"):
         return None
     cache = {}
@@ -112,6 +114,7 @@ def process(
     attempt = metadata.pop("attempt", 0)
     metadata.pop("retry_at", None)
     metadata.pop("error", None)
+    metadata.pop("failed_stage", None)
     result = None
     files = None
     error = None
@@ -134,16 +137,34 @@ def process(
             error = result.error
     except Cancelled:
         return False
+    except FileUnavailable:
+        metadata.update(file_state="unavailable", error="file_not_found")
+    except APIResponseError as exc:
+        if exc.code == APIErrorCode.ObjectNotFound:
+            metadata.update(file_state="unavailable", error="object_not_found")
+        elif (
+            exc.code == APIErrorCode.ValidationError
+            and "external_object_instance_page" in str(exc)
+        ):
+            metadata.update(
+                file_state="unsupported", error="external_object_instance_page"
+            )
+        else:
+            error = str(exc.code)
     except Exception as exc:
         error = type(exc).__name__
 
     if error:
+        if result and (
+            result.state != job or result.pages > row["metadata"].get("pages", 0)
+        ):
+            attempt = 0
         attempt += 1
         metadata.update(error=error, attempt=attempt)
-        if attempt < 4:
-            metadata["retry_at"] = int(time.time()) + 60 * 10**attempt
+        if attempt <= len(RETRY_DELAYS):
+            metadata["retry_at"] = int(time.time()) + RETRY_DELAYS[attempt - 1]
         else:
-            metadata["file_state"] = "failed"
+            metadata.update(file_state="failed", failed_stage=metadata["file_state"])
         print(f"첨부파일 색인 실패 item={item['id']} attempt={attempt} error={error}")
 
     with conn.transaction():
@@ -156,8 +177,7 @@ def process(
             """
             UPDATE item SET metadata=%(metadata)s, indexed_at=clock_timestamp(),
                 raw_text=COALESCE(%(text)s,raw_text),
-                llm_text=CASE WHEN %(text)s::text IS NULL THEN llm_text ELSE %(llm)s END,
-                content_hash=COALESCE(%(hash)s,content_hash)
+                llm_text=CASE WHEN %(text)s::text IS NULL THEN llm_text ELSE %(llm)s END
             WHERE id=%(id)s AND indexed_at=%(indexed_at)s
             """,
             {
@@ -165,7 +185,6 @@ def process(
                 "metadata": Jsonb(metadata),
                 "text": result.raw_text if result else None,
                 "llm": result.llm_text if result else None,
-                "hash": compute_content_hash(result.raw_text) if result else None,
             },
         )
         if saved.rowcount and files is not None:

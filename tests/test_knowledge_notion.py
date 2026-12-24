@@ -186,7 +186,7 @@ def test_매핑에_없으면_봇으로_적는다():
 
 
 def test_페이지를_item_행으로_바꾼다():
-    row = build_page_row(3, PAGE, "워커를 늘려 해소했다.", 900, EMAILS)
+    row = build_page_row(3, PAGE, "워커를 늘려 해소했다.", EMAILS)
 
     assert row["data_source_id"] == 3
     assert row["external_id"] == PAGE["id"]
@@ -194,19 +194,17 @@ def test_페이지를_item_행으로_바꾼다():
     assert row["title"] == "Sidekiq 큐 지연 대응"
     assert row["author"] == "lch@team-mono.com"
     assert row["source_updated_at"].astimezone(UTC).hour == 5
-    assert row["distill_state"] == "pending"
-    assert (row["distill_after"] - row["source_updated_at"]).total_seconds() == 900
 
 
 def test_제목을_본문_앞에_붙인다():
     # 제목에만 있는 말은 raw_text에 없으면 어휘 검색으로 영영 걸리지 않는다.
-    row = build_page_row(3, PAGE, "본문", 900, EMAILS)
+    row = build_page_row(3, PAGE, "본문", EMAILS)
 
     assert row["raw_text"].startswith("Sidekiq 큐 지연 대응\n\n")
     assert "본문" in row["raw_text"]
 
 
 def test_마지막_편집자를_metadata에_남긴다():
-    row = build_page_row(3, PAGE, "본문", 900, EMAILS)
+    row = build_page_row(3, PAGE, "본문", EMAILS)
 
     assert json.loads(row["metadata"])["last_edited_by"] == "byb@team-mono.com"

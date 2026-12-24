@@ -3,17 +3,15 @@ import json
 import os
 import unicodedata
 import zipfile
-from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
-from threading import Barrier, Event
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
 from app.knowledge import ingest_message_event
-from scripts.backfill_knowledge_files import backfill
 from scripts.index_knowledge_files import PENDING, process
 from service.db import connect
+from service.extract_file import clean_hwp, extract
 from service.knowledge.attachments import (
     Attachment,
     Reading,
@@ -23,9 +21,8 @@ from service.knowledge.attachments import (
     read_file,
     slack_files,
 )
-from service.knowledge.extract_file import clean_hwp, extract
-from service.knowledge.ingest import build_thread_row, compute_content_hash, upsert_item
-from service.knowledge.notion import build_page_row, refresh_attachment, retrieve_node
+from service.knowledge.ingest import build_thread_row, upsert_item
+from service.knowledge.notion import build_page_row, refresh_attachment
 from service.knowledge.register import disable_source, upsert_source
 from service.notion_markdown import page_to_markdown
 
@@ -213,20 +210,25 @@ def db():
         pytest.skip("KNOWLEDGE_TEST_DATABASE_URL")
     with connect(dsn) as conn:
         source = Path("migrations/knowledge/001_init.sql").read_text(encoding="utf8")
-        for name in ("data_source", "item"):
+        for name in ("data_source", "item", "token_df"):
             definition = source.split(f"CREATE TABLE {name} (")[1].split("\n);")[0]
             conn.execute(f"CREATE TEMP TABLE {name} ({definition}\n)")
         migration = Path("migrations/knowledge/009_file_items.sql").read_text(
             encoding="utf8"
         )
         conn.execute(migration.split("CREATE INDEX item_title_lower_bigm")[0])
+        conn.execute(
+            Path("migrations/knowledge/010_simplify_item.sql").read_text(
+                encoding="utf8"
+            )
+        )
         yield conn
 
 
 def test_parent_lifecycle_and_stale_job(db):
     source = upsert_source(db, "slack", "C", "공개")
     message = {"ts": "1.0", "files": [SLACK_FILE]}
-    row = build_thread_row(source, "C", [message], "team.slack.com", 900, {})
+    row = build_thread_row(source, "C", [message], "team.slack.com", {})
     upsert_item(db, row)
     item = next_job(db)
     with patch(
@@ -245,7 +247,6 @@ def test_parent_lifecycle_and_stale_job(db):
         assert next_job(db) is None
         saved = db.execute("SELECT * FROM item").fetchone()
         assert saved["raw_text"] == row["raw_text"]
-        assert saved["content_hash"] == compute_content_hash(saved["raw_text"])
         upsert_source(db, "slack", "C", "공개")
         pending = next_job(db)
         db.commit()
@@ -256,7 +257,6 @@ def test_parent_lifecycle_and_stale_job(db):
                 "C",
                 [{"ts": "1.0", "text": "changed"}],
                 "team.slack.com",
-                900,
                 {},
             ),
         )
@@ -276,7 +276,7 @@ def test_notion_property_retry_and_disabled_root(db):
         "last_edited_time": "2026-01-01T00:00:00Z",
         "properties": {"자료": {"files": [NOTION_FILE]}},
     }
-    row = build_page_row(source, page, "", 900, {})
+    row = build_page_row(source, page, "", {})
     assert "signature" not in row["raw"]
     upsert_item(db, row)
     client = Mock()
@@ -336,7 +336,7 @@ def test_file_text_layers_and_rename(db):
             )
         ],
     }
-    row = build_thread_row(source, "C", [message], "team.slack.com", 900, {})
+    row = build_thread_row(source, "C", [message], "team.slack.com", {})
     parent = upsert_item(db, row)["id"]
     luna = Mock()
     luna.responses.create.return_value = Mock(
@@ -355,7 +355,6 @@ def test_file_text_layers_and_rename(db):
             assert [r["id"] for r in result] == [child["id"]]
         assert child["parent_id"] == parent
         assert child["url"] == message["files"][0]["permalink"]
-        assert child["distill_state"] == "skipped"
         assert child["raw_text"] == "Native-RFP-1024"
         assert child["llm_text"] == "기술협상장소"
         assert (
@@ -368,9 +367,7 @@ def test_file_text_layers_and_rename(db):
         upsert_item(db, row)
         assert next_job(db) is None
         message["files"][0]["name"] = unicodedata.normalize("NFD", "수정.pdf")
-        upsert_item(
-            db, build_thread_row(source, "C", [message], "team.slack.com", 900, {})
-        )
+        upsert_item(db, build_thread_row(source, "C", [message], "team.slack.com", {}))
         assert next_job(db) is None
         renamed = db.execute("SELECT * FROM item WHERE type='file'").fetchone()
         assert renamed["title"] == "수정.pdf"
@@ -392,7 +389,7 @@ def test_shared_file_removed_only_from_edited_thread_and_cascade(db):
     with patch("service.knowledge.attachments.download", return_value=b"shared"):
         for ts in ["1.0", "2.0"]:
             message = {"ts": ts, "files": [SLACK_FILE, SLACK_FILE]}
-            row = build_thread_row(source, "C", [message], "team.slack.com", 900, {})
+            row = build_thread_row(source, "C", [message], "team.slack.com", {})
             parents.append(upsert_item(db, row)["id"])
             assert process(db, Mock(), next_job(db), Mock())
     assert (
@@ -400,7 +397,7 @@ def test_shared_file_removed_only_from_edited_thread_and_cascade(db):
         == 2
     )
     upsert_item(
-        db, build_thread_row(source, "C", [{"ts": "1.0"}], "team.slack.com", 900, {})
+        db, build_thread_row(source, "C", [{"ts": "1.0"}], "team.slack.com", {})
     )
     assert db.execute("SELECT parent_id FROM item WHERE type='file'").fetchall() == [
         {"parent_id": parents[1]}
@@ -441,7 +438,7 @@ def test_luna_resumes_after_batch_and_failure(db):
         pdf = doc.tobytes()
     source = upsert_source(db, "slack", "C", "공개")
     message = {"ts": "1.0", "files": [dict(SLACK_FILE, name="long.pdf")]}
-    upsert_item(db, build_thread_row(source, "C", [message], "team.slack.com", 900, {}))
+    upsert_item(db, build_thread_row(source, "C", [message], "team.slack.com", {}))
     luna = Mock()
     responses = [
         Mock(status="completed", output=[], output_text=str(n)) for n in range(7)
@@ -471,7 +468,7 @@ def slack_parent(db, *names):
         "ts": "1.0",
         "files": [dict(SLACK_FILE, id=name, name=name) for name in names],
     }
-    row = build_thread_row(source, "C", [message], "team.slack.com", 900, {})
+    row = build_thread_row(source, "C", [message], "team.slack.com", {})
     upsert_item(db, row)
     return row
 
@@ -520,65 +517,6 @@ def test_password_required_stops_scheduled_retries(db, locked_pdf, resume):
     assert row["llm_text"] is None
     assert row["metadata"] == {"file_state": "password_required", "pages": 0}
     luna.responses.create.assert_not_called()
-
-
-def test_parallel_file_batches(db):
-    slack_parent(db, "a.pdf", "b.pdf", "c.pdf", "later.pdf")
-    db.execute(
-        """UPDATE item SET metadata=metadata || '{"retry_at":4102444800}' WHERE title='later.pdf'"""
-    )
-    db.execute(
-        """UPDATE item SET metadata=metadata || '{"file_state":"discover"}' WHERE type='slack_thread'"""
-    )
-    start = Barrier(3, timeout=5)
-    seen = []
-
-    def run(notion, luna, item):
-        seen.append((item["id"], item["indexed_at"]))
-        if len(seen) <= 3:
-            start.wait()
-        db.execute(
-            """
-            UPDATE item SET indexed_at=clock_timestamp(),
-                metadata=CASE WHEN title='a.pdf' AND metadata->>'file_state'='extract'
-                    THEN '{"file_state":"luna"}'::jsonb ELSE '{}'::jsonb END
-            WHERE id=%s
-            """,
-            (item["id"],),
-        )
-        return True
-
-    with patch("scripts.backfill_knowledge_files.run_item", side_effect=run), patch(
-        "scripts.backfill_knowledge_files.WORKERS",
-        {("slack", True): 1, ("slack", False): 2},
-    ):
-        backfill(db, Mock(), Mock())
-    assert len(seen) == 5
-    assert len(set(seen)) == 5
-    assert next_job(db) is None
-
-
-def test_notion_concurrent_read_expires_on_completion():
-    entered, joined = Event(), Event()
-
-    class Pending(Future):
-        def result(self, timeout=None):
-            joined.set()
-            return super().result(timeout=5)
-
-    def get(node_id):
-        entered.set()
-        assert joined.wait(5)
-        return {"id": node_id}
-
-    with ThreadPoolExecutor(2) as pool, patch(
-        "service.knowledge.notion.Future", Pending
-    ):
-        first = pool.submit(retrieve_node, get, "page")
-        assert entered.wait(5)
-        second = pool.submit(retrieve_node, get, "page")
-        assert first.result(timeout=5) is second.result(timeout=5)
-    assert retrieve_node(get, "page") is not first.result()
 
 
 def test_file_backoff_survives_sibling_batches_and_parent_edits(db):
@@ -640,7 +578,6 @@ def test_mid_read_parent_change(db, event):
                     dict(
                         row,
                         raw_text="reply",
-                        content_hash=compute_content_hash("reply"),
                     ),
                 )
         return Mock(status="completed", output=[], output_text="text")
@@ -671,7 +608,7 @@ def test_notion_refresh_checks_ownership_and_version(db, event):
         "parent": {"type": "block_id", "block_id": "toggle"},
     }
     upsert_item(
-        db, build_page_row(source, page, "", 900, {}, files=notion_files(page, [block]))
+        db, build_page_row(source, page, "", {}, files=notion_files(page, [block]))
     )
     client = Mock()
     if event == "new_root":
@@ -762,7 +699,7 @@ def test_stale_event_does_not_recreate_disabled_file(db):
 
 
 def test_truncation_persists_across_luna_batches():
-    from service.knowledge.extract_file import MAX_CHARS, Extraction
+    from service.extract_file import MAX_CHARS, Extraction
 
     previous = Reading("luna", "a" * MAX_CHARS, pages=5, truncated=True)
     with patch("service.knowledge.attachments.download", return_value=b"pdf"), patch(
@@ -842,7 +779,7 @@ def test_archive_names_and_searchable_content():
 
 @pytest.mark.parametrize("ocr", ["", "완료"])
 def test_archive_resumes_with_or_without_ocr(ocr):
-    from service.knowledge.extract_file import Extraction
+    from service.extract_file import Extraction
 
     prior = Reading("luna", "image.png", ocr or None, pages=5, names_only=True)
     previous = Reading.resume(
@@ -862,6 +799,27 @@ def test_archive_resumes_with_or_without_ocr(ocr):
     assert "names_only" not in result.metadata()
 
 
+def test_archive_omission_survives_resume():
+    from service.extract_file import Extraction
+
+    previous = Reading(
+        "luna",
+        "scan.png",
+        pages=5,
+        partial=True,
+        names_only=True,
+        omissions={"1": "content_filter"},
+    )
+    with patch("service.knowledge.attachments.download", return_value=b"zip"), patch(
+        "service.knowledge.attachments.parse", return_value=Extraction()
+    ):
+        result = read_file(
+            Attachment("batch.zip", ""), Mock(), check_active=Mock(), previous=previous
+        )
+    assert result.state == "partial"
+    assert result.omissions == previous.omissions
+
+
 def test_parser_protocol_separates_stdout_diagnostics():
     import subprocess
     import sys
@@ -875,7 +833,7 @@ def noisy(*args):
     return 'native'
 sys.argv=['extract_file','.hwpx']
 with patch('gethwp.read_hwpx',noisy):
-    runpy.run_module('service.knowledge.extract_file',run_name='__main__')
+    runpy.run_module('service.extract_file',run_name='__main__')
 """
     data = io.BytesIO()
     with zipfile.ZipFile(data, "w") as z:
@@ -888,3 +846,131 @@ with patch('gethwp.read_hwpx',noisy):
     )
     assert b"diagnostic" in result.stderr
     assert json.loads(result.stdout)["text"] == "native"
+
+
+def test_missing_slack_file_does_not_follow_redirect(db, monkeypatch):
+    monkeypatch.setenv("SLACK_BOT_TOKEN", "token")
+    slack_parent(db, "missing.pdf")
+    with patch("requests.get") as get:
+        response = get.return_value.__enter__.return_value
+        response.status_code = 302
+        response.headers = {"Location": "https://other.example/secret"}
+        get.return_value.status_code = 200
+        get.return_value.json.return_value = {"ok": False, "error": "file_not_found"}
+        assert process(db, Mock(), next_job(db), Mock())
+    assert [call.args[0] for call in get.call_args_list] == [
+        SLACK_FILE["url_private_download"],
+        "https://slack.com/api/files.info",
+    ]
+    assert not any(call.kwargs["allow_redirects"] for call in get.call_args_list)
+    assert next_job(db) is None
+    assert db.execute("SELECT metadata FROM item WHERE type='file'").fetchone()[
+        "metadata"
+    ] == {"file_state": "unavailable", "error": "file_not_found"}
+
+
+def test_unreadable_synced_block_preserves_siblings():
+    import httpx
+    from notion_client.errors import APIErrorCode, APIResponseError
+
+    client = Mock()
+    synced = {
+        "id": "copy",
+        "type": "synced_block",
+        "has_children": True,
+        "synced_block": {"synced_from": {"block_id": "missing"}},
+    }
+    file = {"id": "asset", "type": "file", "file": NOTION_FILE}
+    missing = APIResponseError(
+        httpx.Response(404), "missing", APIErrorCode.ObjectNotFound
+    )
+    client.blocks.children.list.side_effect = [{"results": [synced, file]}, missing]
+    blocks = []
+    page_to_markdown(client, "root", file_blocks=blocks)
+    assert blocks == [file]
+    client.blocks.children.list.side_effect = missing
+    with pytest.raises(APIResponseError):
+        page_to_markdown(client, "root", file_blocks=[])
+
+
+def test_page_errors_do_not_erase_text_or_block_later_pages():
+    import pymupdf
+
+    with pymupdf.open() as doc:
+        for n in range(3):
+            doc.new_page().insert_text((50, 50), f"native-{n}")
+        pdf = doc.tobytes()
+    luna = Mock()
+    luna.responses.create.side_effect = [
+        Mock(
+            status="incomplete",
+            output=[],
+            incomplete_details=Mock(reason="content_filter"),
+        ),
+        Mock(
+            status="incomplete",
+            output=[],
+            incomplete_details=Mock(reason="max_output_tokens"),
+        ),
+        *(
+            Mock(status="completed", output=[], output_text=text)
+            for text in ["top", "bottom", "last"]
+        ),
+    ]
+    with patch("service.knowledge.attachments.download", return_value=pdf):
+        result = read_file(Attachment("a.pdf", ""), luna, check_active=Mock())
+    assert result.state == "partial"
+    assert result.pages == 3
+    assert result.raw_text == "native-0\nnative-1\nnative-2"
+    assert result.llm_text == "top\nbottom\nlast"
+    assert result.metadata()["omissions"] == {"1": "content_filter"}
+    assert luna.responses.create.call_count == 5
+
+
+@pytest.mark.parametrize(("stage", "pages"), [("extract", 0), ("luna", 6)])
+def test_progress_resets_failure_count(db, stage, pages):
+    slack_parent(db, "large.pdf")
+    metadata = {"file_state": stage, "attempt": 3}
+    if stage == "luna":
+        metadata["pages"] = 5
+    db.execute(
+        "UPDATE item SET metadata=%s::jsonb WHERE type='file'", (json.dumps(metadata),)
+    )
+    with patch(
+        "scripts.index_knowledge_files.read_file",
+        return_value=Reading(
+            "luna", "native", "read" if pages else None, pages, "TimeoutError"
+        ),
+    ):
+        assert process(db, Mock(), next_job(db), Mock())
+    metadata = db.execute("SELECT metadata FROM item WHERE type='file'").fetchone()[
+        "metadata"
+    ]
+    assert metadata["file_state"] == "luna"
+    assert metadata["attempt"] == 1
+    assert metadata["pages"] == pages
+    assert "retry_at" in metadata
+
+
+def test_split_image_preserves_readable_half():
+    from PIL import Image
+
+    raw = io.BytesIO()
+    Image.new("RGB", (128, 24), "white").save(raw, "PNG")
+    limit = Mock(
+        status="incomplete",
+        output=[],
+        incomplete_details=Mock(reason="max_output_tokens"),
+    )
+    client = Mock()
+    client.responses.create.side_effect = [
+        limit,
+        limit,
+        Mock(status="completed", output=[], output_text="right"),
+    ]
+    with patch("service.knowledge.attachments.download", return_value=raw.getvalue()):
+        result = read_file(Attachment("wide.png", ""), client, check_active=Mock())
+    assert result.state == "partial"
+    assert result.llm_text == "right"
+    assert result.metadata()["omissions"] == {"1": "max_output_tokens"}
+    assert client.responses.create.call_count == 3

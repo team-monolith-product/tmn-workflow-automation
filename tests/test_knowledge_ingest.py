@@ -7,7 +7,6 @@ from service.knowledge.ingest import (
     author_of,
     build_raw_text,
     build_thread_row,
-    compute_content_hash,
     strip_redundant,
 )
 
@@ -30,13 +29,12 @@ THREAD = [
 ]
 
 
-def _row(messages=None, delay=900):
+def _row(messages=None):
     return build_thread_row(
         data_source_id=7,
         channel_id=CHANNEL_ID,
         messages=messages or THREAD,
         workspace_domain=DOMAIN,
-        distill_delay_seconds=delay,
         user_emails=EMAILS,
     )
 
@@ -88,11 +86,6 @@ def test_participants는_중복없이_정렬된다():
     assert _meta(messages)["participants"] == ["byb@team-mono.com", "lch@team-mono.com"]
 
 
-def test_distill_after는_마지막_활동_기준으로_미뤄진다():
-    row = _row(delay=900)
-    assert (row["distill_after"] - row["source_updated_at"]).total_seconds() == 900
-
-
 def test_source_created_at은_부모_ts를_UTC로_변환한다():
     created = _row()["source_created_at"]
     assert created.tzinfo == UTC
@@ -109,18 +102,6 @@ def test_raw_text는_작성자를_이메일로_남긴다():
     assert "byb@team-mono.com: 확인해볼게요" in text
 
 
-def test_content_hash는_답글이_붙으면_바뀐다():
-    before = compute_content_hash(build_raw_text(THREAD[:1], EMAILS))
-    after = compute_content_hash(build_raw_text(THREAD, EMAILS))
-    assert before != after
-
-
-def test_content_hash는_같은_내용이면_동일하다():
-    assert compute_content_hash(build_raw_text(THREAD, EMAILS)) == compute_content_hash(
-        build_raw_text(THREAD, EMAILS)
-    )
-
-
 def test_이메일이_없는_봇은_이름으로_표기된다():
     bot = {
         "ts": "1.0",
@@ -133,26 +114,6 @@ def test_이메일이_없는_봇은_이름으로_표기된다():
 
 def test_매핑에_없는_사용자는_bot으로_떨어진다():
     assert author_of({"ts": "1.0", "user": "UNKNOWN1"}, EMAILS) == "bot:UNKNOWN1"
-
-
-def test_사람이_참여한_스레드는_정제_대상이다():
-    assert _row()["distill_state"] == "pending"
-
-
-def test_봇_단독_스레드는_정제하지_않는다():
-    messages = [
-        {"ts": "1785338608.347569", "bot_id": "B0907ST6HNV", "text": "알림"},
-        {"ts": "1785338609.000000", "bot_id": "B0907ST6HNV", "text": "재알림"},
-    ]
-    assert _row(messages)["distill_state"] == "skipped"
-
-
-def test_봇_알림에_사람이_답글을_달면_정제_대상이_된다():
-    messages = [
-        {"ts": "1785338608.347569", "bot_id": "B0907ST6HNV", "text": "알림"},
-        {"ts": "1785338609.000000", "user": "U02HT4EU4VD", "text": "원인은 이거"},
-    ]
-    assert _row(messages)["distill_state"] == "pending"
 
 
 def test_raw는_프로필_사본과_blocks를_뺀다():

@@ -1,11 +1,9 @@
 import base64
 import hashlib
-import json
+import io
 import os
 import re
 import subprocess
-import sys
-import threading
 import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -17,12 +15,14 @@ from urllib.parse import unquote, urlsplit
 import requests
 from openai import OpenAI, OpenAIError
 
-from service.knowledge.extract_file import (
-    MAX_BYTES,
+from service.extract_file import (
     MAX_CHARS,
+    OFFICE,
     SUPPORTED,
     TEXT,
-    Extraction,
+    file_format,
+    parse,
+    read_bounded,
 )
 
 
@@ -89,6 +89,10 @@ def notion_files(
     return list(files.values())
 
 
+class FileUnavailable(Exception):
+    pass
+
+
 def download(file: Attachment) -> bytes:
     url = urlsplit(file.url)
     if (
@@ -108,17 +112,23 @@ def download(file: Attachment) -> bytes:
     with requests.get(
         file.url, headers=headers, timeout=(5, 30), stream=True, allow_redirects=False
     ) as response:
+        if file.slack and file.file_id and response.status_code in {302, 404}:
+            info = requests.get(
+                "https://slack.com/api/files.info",
+                params={"file": file.file_id.partition(":")[0]},
+                headers=headers,
+                timeout=(5, 15),
+                allow_redirects=False,
+            )
+            info.raise_for_status()
+            if info.status_code == 200 and info.json().get("error") == "file_not_found":
+                raise FileUnavailable
         response.raise_for_status()
         if response.status_code != 200 or response.headers.get(
             "Content-Type", ""
         ).startswith("text/html"):
             raise ValueError("unexpected response")
-        data = bytearray()
-        for chunk in response.iter_content(65536):
-            if len(data) + len(chunk) > MAX_BYTES:
-                raise OverflowError
-            data.extend(chunk)
-        return bytes(data)
+        return read_bounded(response.iter_content(65536))
 
 
 MODEL = "gpt-6-luna"
@@ -148,6 +158,7 @@ class Reading:
     truncated: bool = False
     partial: bool = False
     names_only: bool = False
+    omissions: dict[str, str] | None = None
 
     @classmethod
     def resume(cls, row: dict[str, Any]) -> "Reading":
@@ -160,6 +171,7 @@ class Reading:
             truncated=metadata.get("truncated", False),
             partial=metadata.get("partial", False),
             names_only=metadata.get("names_only", False),
+            omissions=metadata.get("omissions"),
         )
 
     def metadata(self) -> dict[str, Any]:
@@ -170,33 +182,11 @@ class Reading:
             progress["truncated"] = True
         if self.names_only:
             progress["names_only"] = True
+        if self.omissions:
+            progress["omissions"] = self.omissions
         if self.pages:
             progress["model"] = MODEL
         return progress
-
-
-_parse_slots = threading.BoundedSemaphore(3)
-
-
-def parse(
-    data: bytes, suffix: str, *, folder: Path | None = None, start: int = 0
-) -> Extraction:
-    args = [str(folder), str(start)] if folder is not None else []
-    with _parse_slots:
-        result = subprocess.run(
-            [sys.executable, "-m", "service.knowledge.extract_file", suffix, *args],
-            cwd=Path(__file__).resolve().parents[2],
-            input=data,
-            capture_output=True,
-            check=True,
-            timeout=90,
-            env={
-                k: v
-                for k, v in os.environ.items()
-                if k in {"PATH", "LANG", "LD_LIBRARY_PATH", "SYSTEMROOT", "TEMP", "TMP"}
-            },
-        )
-    return Extraction(**json.loads(result.stdout))
 
 
 def clean_transcription(text: str) -> str:
@@ -205,10 +195,11 @@ def clean_transcription(text: str) -> str:
     return text if any(c.isalnum() for c in text) else ""
 
 
-def transcribe(client: OpenAI, path: Path, check_active: Callable[[], None]) -> str:
-    image = base64.b64encode(path.read_bytes()).decode("ascii")
+def transcribe(
+    client: OpenAI, png: bytes, native: str, check_active: Callable[[], None]
+) -> tuple[str, str | None]:
+    image = base64.b64encode(png).decode("ascii")
     check_active()
-    native = path.with_suffix(".txt").read_text(encoding="utf8").strip()
     content = []
     if native:
         content.append({"type": "input_text", "text": native})
@@ -227,14 +218,50 @@ def transcribe(client: OpenAI, path: Path, check_active: Callable[[], None]) -> 
         instructions=TRANSCRIBE,
         input=[{"role": "user", "content": content}],
     )
-    if result.status != "completed" or any(
+    reason = None
+    if result.status != "completed":
+        reason = getattr(result.incomplete_details, "reason", None)
+        if reason not in {"content_filter", "max_output_tokens"}:
+            raise ValueError("incomplete")
+    if any(
         part.type == "refusal"
         for output in result.output
         if output.type == "message"
         for part in output.content
     ):
-        raise ValueError("incomplete")
-    return clean_transcription(result.output_text)
+        return "", "refusal"
+    if reason:
+        return "", reason
+    return clean_transcription(result.output_text), None
+
+
+def read_page(
+    client: OpenAI, path: Path, check_active: Callable[[], None]
+) -> tuple[str, str | None]:
+    from PIL import Image
+
+    native = path.with_suffix(".txt").read_text(encoding="utf8").strip()
+    text, reason = transcribe(client, path.read_bytes(), native, check_active)
+    if reason != "max_output_tokens":
+        return text, reason
+    with Image.open(path) as image:
+        w, h = image.size
+        if max(w, h) < 2:
+            return text, reason
+        boxes = (
+            ((0, 0, w // 2, h), (w // 2, 0, w, h))
+            if w > h
+            else ((0, 0, w, h // 2), (0, h // 2, w, h))
+        )
+        parts = []
+        omission = None
+        for box in boxes:
+            png = io.BytesIO()
+            image.crop(box).save(png, "PNG")
+            part, reason = transcribe(client, png.getvalue(), "", check_active)
+            parts.append(part)
+            omission = omission or reason
+        return "\n".join(parts).strip(), omission
 
 
 def read_file(
@@ -245,11 +272,12 @@ def read_file(
     previous: Reading | None = None,
 ) -> Reading:
     suffix = Path(file.name).suffix.lower()
-    if suffix not in SUPPORTED:
+    if suffix not in SUPPORTED or (suffix in OFFICE and file.name.startswith("~$")):
         return Reading("name_only")
     check_active()
     try:
         data = download(file)
+        suffix = file_format(data, suffix)
     except OverflowError:
         return Reading("too_large")
     if previous:
@@ -259,8 +287,8 @@ def read_file(
         truncated = previous.truncated
     else:
         native = parse(data, suffix)
-        if native.password_required:
-            return Reading("password_required")
+        if native.blocked:
+            return Reading(native.blocked)
         text = unicodedata.normalize("NFC", native.text)[:MAX_CHARS].strip()
         truncated = len(native.text) > MAX_CHARS
         partial = native.partial
@@ -274,16 +302,21 @@ def read_file(
     pages = previous.pages if previous else 0
     parts = [previous.llm_text] if previous and previous.llm_text else []
     size = len(parts[0]) if parts else 0
+    omissions = dict(previous.omissions) if previous and previous.omissions else {}
+    failure = None
     try:
         with TemporaryDirectory() as folder:
             batch = parse(data, suffix, folder=Path(folder), start=pages)
-            if batch.password_required:
-                return Reading("password_required")
+            if batch.blocked:
+                return Reading(batch.blocked)
             partial = partial or batch.partial
             more = batch.more
             for path in sorted(Path(folder).glob("*.png")):
-                part = transcribe(client, path, check_active)
+                part, reason = read_page(client, path, check_active)
                 pages += 1
+                if reason:
+                    partial = True
+                    omissions[str(pages)] = reason
                 if part:
                     size += len(part) + bool(parts)
                     parts.append(part)
@@ -292,19 +325,11 @@ def read_file(
                     more = False
                     break
     except (OpenAIError, subprocess.SubprocessError, ValueError) as error:
-        return Reading(
-            "luna",
-            text,
-            "\n".join(parts) or None,
-            pages,
-            type(error).__name__,
-            truncated=truncated,
-            partial=partial,
-            names_only=names_only,
-        )
+        failure = type(error).__name__
+        more = True
     if more:
         state = "luna"
-    elif names_only and not parts and not truncated:
+    elif names_only and not parts and not truncated and not omissions:
         state = "name_only"
     elif partial:
         state = "partial"
@@ -315,9 +340,11 @@ def read_file(
     return Reading(
         state,
         text,
-        "\n".join(parts)[:MAX_CHARS],
+        "\n".join(parts)[:MAX_CHARS] or None,
         pages,
+        error=failure,
         truncated=truncated,
         partial=partial,
         names_only=names_only and more,
+        omissions=omissions or None,
     )

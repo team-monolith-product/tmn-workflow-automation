@@ -6,13 +6,15 @@ PDF는 PyMuPDF(fitz), HWP/HWPX는 gethwp 로 추출하고, HWP 레코드 태그�
 """
 
 import re
-import tempfile
-import zipfile
 from pathlib import Path
 
 import requests
 
+from service.extract_file import parse, read_bounded
+
 from .schemas import Announcement
+
+DOCUMENTS = frozenset({".pdf", ".hwp", ".hwpx"})
 
 CHAR_BUDGET = 12000  # 공고 1건당 규격서 본문 상한(문자)
 _DOWNLOAD_TIMEOUT = 40
@@ -31,47 +33,21 @@ def clean_text(text: str) -> str:
     return text.strip()
 
 
-def _extract_pdf(content: bytes) -> str:
-    import fitz
-
-    doc = fitz.open(stream=content, filetype="pdf")
-    return "\n".join(page.get_text() for page in doc)
-
-
-def _extract_hwp(content: bytes, suffix: str) -> str:
-    from gethwp import read_hwp, read_hwpx
-
-    with tempfile.NamedTemporaryFile(suffix=suffix, delete=True) as f:
-        f.write(content)
-        f.flush()
-        return read_hwpx(f.name) if suffix == ".hwpx" else read_hwp(f.name)
-
-
 def extract_text(content: bytes, name: str) -> str:
-    """첨부 바이트 → 정제 텍스트. 지원: pdf, hwp, hwpx, zip(내부 재귀)."""
     ext = Path(name).suffix.lower()
-    if ext == ".pdf":
-        return clean_text(_extract_pdf(content))
-    if ext in (".hwp", ".hwpx"):
-        return clean_text(_extract_hwp(content, ext))
-    if ext == ".zip":
-        parts = []
-        with tempfile.NamedTemporaryFile(suffix=".zip", delete=True) as f:
-            f.write(content)
-            f.flush()
-            with zipfile.ZipFile(f.name) as z:
-                for inner in z.namelist():
-                    if Path(inner).suffix.lower() in (".pdf", ".hwp", ".hwpx"):
-                        parts.append(extract_text(z.read(inner), inner))
-        return "\n".join(parts)
-    return ""  # 지원 외 포맷(xlsx 등)은 건너뜀
+    if ext not in DOCUMENTS and ext != ".zip":
+        return ""
+    result = parse(content, ext, members=DOCUMENTS)
+    if result.partial or result.blocked:
+        print(f"[edu-bid] 규격서 일부 또는 전체 판독 불가 {name}")
+    return clean_text(result.text)
 
 
 def _download(url: str, session) -> bytes:
     http = session or requests
-    resp = http.get(url, timeout=_DOWNLOAD_TIMEOUT)
-    resp.raise_for_status()
-    return resp.content
+    with http.get(url, timeout=_DOWNLOAD_TIMEOUT, stream=True) as resp:
+        resp.raise_for_status()
+        return read_bounded(resp.iter_content(65536))
 
 
 def _ranked_docs(spec_docs: list[dict]) -> list[dict]:
