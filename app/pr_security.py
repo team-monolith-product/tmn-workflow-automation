@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 import re
+from itertools import chain
 from typing import Any, Literal
 
 from github import (
@@ -20,6 +21,7 @@ from service.pr_security_review import ReviewUnavailable, review_repository
 
 REVIEW_COMMAND = "/security-review"
 CHECK = "보안 검사"
+DEPLOY_CHECK = "Deploy security review"
 REQUEST_TITLE = "검사 요청 필요"
 REQUEST_ACTION = {
     "label": "보안 검사 실행",
@@ -27,7 +29,8 @@ REQUEST_ACTION = {
     "identifier": "security_review",
 }
 REVIEW_NOTICE = (
-    "검사할 때마다 비용이 발생합니다. 변경 사항이 같으면 검사를 반복 요청하지 마세요."
+    "검사 비용을 줄이려면 같은 변경 사항을 반복해서 검사하지 마세요. "
+    "대상 브랜치와 PR의 커밋이 모두 같으면 다시 요청해도 기존 판정을 사용합니다."
 )
 REQUEST_HELP = (
     f"{REVIEW_NOTICE}\n\n"
@@ -36,10 +39,14 @@ REQUEST_HELP = (
 )
 REVIEW_IN_PROGRESS = {
     "title": "검사 중",
-    "summary": "Terra가 현재 커밋을 검토하고 있습니다. 다시 요청하지 말고 결과를 기다려 주세요.",
+    "summary": "현재 커밋의 보안 검사 결과를 확인하고 있습니다. 다시 요청하지 말고 기다려 주세요.",
 }
 LOG = logging.getLogger(__name__)
 IDENTITY = "id=%(id)s"
+SAME_CHANGE = (
+    "repository=%(repository)s AND pr=%(pr)s AND installation=%(installation)s "
+    "AND base_sha=%(base_sha)s AND head_sha=%(head_sha)s"
+)
 AI_PASS = "AI 통과"
 PEER_PASS = "동료 승인"
 NEEDS_PEER = "작성자 외 1명의 최신 커밋 승인이 필요합니다."
@@ -65,6 +72,23 @@ def enqueue(
     ):
         raise ValueError("Invalid PR security request")
     with connect() as db:
+        if command == "deploy":
+            db.execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended(%s,1))",
+                (json.dumps([repository, pr]),),
+            )
+            if db.execute(
+                "SELECT 1 FROM pr_security_job WHERE active AND command='deploy' AND "
+                + SAME_CHANGE,
+                dict(
+                    repository=repository,
+                    pr=pr,
+                    installation=installation,
+                    base_sha=base,
+                    head_sha=head,
+                ),
+            ).fetchone():
+                return
         db.execute(
             "INSERT INTO pr_security_job(repository,pr,base_sha,head_sha,installation,comment_id,command) "
             "VALUES (%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(repository,comment_id) DO NOTHING",
@@ -233,23 +257,59 @@ def prepare_review(
         return True
 
 
+def refresh_job(job, actor: str) -> bool:
+    repository = job["repository"]
+    token = authenticated(
+        job["installation"], repository, {"pull_requests": "read", "contents": "read"}
+    )
+    with Github(auth=Auth.Token(token), timeout=12) as github:
+        repo = github.get_repo(repository, lazy=True)
+        if not may_request(repo, actor) or current_pull(repo, job) is None:
+            return False
+    with connect() as db:
+        db.execute(
+            "UPDATE pr_security_job SET dirty=true,next_run=now() WHERE id=%s AND active AND NOT dirty",
+            (job["id"],),
+        )
+    return True
+
+
 def request_check_action(payload):
+    rerequest = payload["action"] == "rerequested"
     if (
-        payload.get("requested_action", {}).get("identifier")
+        not rerequest
+        and payload.get("requested_action", {}).get("identifier")
         != REQUEST_ACTION["identifier"]
     ):
         return False
     repository = payload["repository"]["full_name"]
     check = payload["check_run"]
-    if check["name"] != CHECK or not re.fullmatch(
-        r"team-monolith-product/[\w.-]+", repository
-    ):
+    if not re.fullmatch(r"team-monolith-product/[\w.-]+", repository):
+        return False
+    if check["name"] not in {CHECK, DEPLOY_CHECK}:
         return False
     installation = payload["installation"]["id"]
+    actor = payload["sender"]["login"]
+    key = (repository, installation, check["id"], check["head_sha"])
+    if rerequest:
+        if check.get("app", {}).get("id") != pr_self_review.DEPLOY_APP_ID:
+            return False
+        with connect() as db:
+            job = db.execute(
+                "SELECT * FROM pr_security_job WHERE repository=%s AND installation=%s AND check_id=%s AND head_sha=%s",
+                key,
+            ).fetchone()
+        if job:
+            expected = DEPLOY_CHECK if job["command"] == "deploy" else CHECK
+            return (
+                job["active"] and check["name"] == expected and refresh_job(job, actor)
+            )
+    if check["name"] != CHECK:
+        return False
     with connect() as db:
         row = db.execute(
             "SELECT pr FROM pr_security_prompt WHERE repository=%s AND installation=%s AND check_id=%s AND head_sha=%s",
-            (repository, installation, check["id"], check["head_sha"]),
+            key,
         ).fetchone()
     return bool(
         row
@@ -258,13 +318,16 @@ def request_check_action(payload):
             row["pr"],
             installation,
             button_id=check["id"],
-            actor=payload["sender"]["login"],
+            actor=actor,
         )
     )
 
 
 def refresh_requested_checks(event: str, payload: dict[str, Any]) -> bool:
-    if event == "check_run" and payload.get("action") == "requested_action":
+    if event == "check_run" and payload.get("action") in {
+        "requested_action",
+        "rerequested",
+    }:
         return request_check_action(payload)
     review_event = event == "pull_request_review" and payload.get("action") in {
         "submitted",
@@ -417,38 +480,67 @@ def review_token(installation: int, repository: str, visibility: str) -> str:
         return installation_token(github, installation, repository, permissions)
 
 
-def judge(job, repo):
+def judge(job, repo) -> tuple[bool, str]:
     try:
         token = review_token(job["installation"], job["repository"], repo.visibility)
         result = review_repository(
             job["repository"], job["pr"], job["base_sha"], job["head_sha"], token
         )
-        return {"verdict": result.verdict, "summary": result.summary}
+        return result.verdict == "pass", result.summary
     except ReviewUnavailable as error:
-        return {"verdict": "unavailable", "summary": str(error)}
+        return False, str(error)
     except Exception:
         if job["attempts"] < 1:
             raise
         LOG.exception("Terra review failed for %s#%s", job["repository"], job["pr"])
-        return {
-            "verdict": "unavailable",
-            "summary": "재시도 후에도 AI 판정을 완료하지 못했습니다.",
-        }
+        return False, "재시도 후에도 AI 판정을 완료하지 못했습니다."
 
 
-def outstanding_hold(repo, job, check_id):
+def current_pull(repo, job):
+    pr = repo.get_pull(job["pr"])
+    if pr.state != "open" or pr.head.sha != job["head_sha"]:
+        return None
+    if job["base_ref"] is not None and job["base_ref"] != pr.base.ref:
+        return None
+    try:
+        base = (
+            repo.get_branch("develop").commit.sha
+            if job["command"] == "deploy"
+            else pr.base.sha
+        )
+    except UnknownObjectException as error:
+        if error.status != 404:
+            raise
+        return None
+    return pr if base == job["base_sha"] else None
+
+
+def previous_verdict(repo, job, check) -> tuple[bool, str] | None:
     with connect() as db:
         earlier = db.execute(
-            "SELECT check_id FROM pr_security_job WHERE repository=%(repository)s "
-            "AND pr=%(pr)s AND base_sha=%(base_sha)s AND head_sha=%(head_sha)s "
-            "AND check_id <> %(current)s ORDER BY check_id DESC",
-            {**job, "current": check_id},
+            "SELECT check_id FROM pr_security_job WHERE "
+            + SAME_CHANGE
+            + " AND check_id <> %(current)s ORDER BY check_id DESC",
+            {**job, "current": check.id},
         ).fetchall()
-    for row in earlier:
-        check = repo.get_check_run(row["check_id"])
-        if requires_peer(check):
-            return check.output.summary
-    return None
+    passed = None
+    history = (repo.get_check_run(row["check_id"]) for row in earlier)
+    for prior in chain((check,), history):
+        if (
+            prior.head_sha != job["head_sha"]
+            or prior.app.id != pr_self_review.DEPLOY_APP_ID
+        ):
+            raise ValueError("Unexpected security check")
+        if requires_peer(prior):
+            return False, prior.output.summary
+        if (
+            passed is None
+            and prior.status == "completed"
+            and prior.conclusion == "success"
+            and prior.output.title == AI_PASS
+        ):
+            passed = prior.output.summary
+    return (True, passed) if passed is not None else None
 
 
 def process(job) -> None:
@@ -468,20 +560,6 @@ def process(job) -> None:
     )
     with Github(auth=Auth.Token(token), timeout=15, per_page=100) as github:
         repo = github.get_repo(repository, lazy=True)
-
-        def current():
-            pr = repo.get_pull(job["pr"])
-            if pr.state != "open" or pr.head.sha != job["head_sha"]:
-                return None
-            if job["base_ref"] is not None and job["base_ref"] != pr.base.ref:
-                return None
-            try:
-                base = repo.get_branch("develop").commit.sha if deploy else pr.base.sha
-            except UnknownObjectException as error:
-                if error.status != 404:
-                    raise
-                return None
-            return pr if base == job["base_sha"] else None
 
         check = repo.get_check_run(job["check_id"]) if job["check_id"] else None
 
@@ -503,13 +581,13 @@ def process(job) -> None:
                 )
             complete(job, active=False)
 
-        pr = current()
+        pr = current_pull(repo, job)
         if pr is None:
             cancel()
             return
         if check is None:
             check = repo.create_check_run(
-                name="Deploy security review" if deploy else CHECK,
+                name=DEPLOY_CHECK if deploy else CHECK,
                 head_sha=job["head_sha"],
                 status="in_progress",
                 output=REVIEW_IN_PROGRESS,
@@ -534,49 +612,43 @@ def process(job) -> None:
                 complete(job, active=False)
                 return
 
-        waiting = awaiting_request(check)
-        if waiting:
-            check.edit(status="in_progress", actions=[], output=REVIEW_IN_PROGRESS)
-
-        if check.status == "completed" and not waiting:
-            title = check.output.title
-            summary = check.output.summary
-            if title not in {AI_PASS, PEER_PASS, NEEDS_PEER}:
-                cancel()
-                return
-            passed = title == AI_PASS
+        if check.status == "completed" and check.output.title not in {
+            REQUEST_TITLE,
+            AI_PASS,
+            PEER_PASS,
+            NEEDS_PEER,
+        }:
+            cancel()
+            return
+        verdict = previous_verdict(repo, job, check)
+        if verdict is None:
+            if awaiting_request(check):
+                check.edit(status="in_progress", actions=[], output=REVIEW_IN_PROGRESS)
+            passed, summary = judge(job, repo)
         else:
-            result = judge(job, repo)
-            passed = result["verdict"] == "pass"
-            summary = result["summary"]
+            passed, summary = verdict
 
-            if deploy and passed:
-                prior = outstanding_hold(repo, job, check.id)
-                if prior is not None:
-                    passed = False
-                    summary = prior
-
-        pr = current()
+        pr = current_pull(repo, job)
         if pr is None:
             cancel()
             return
         approved = not passed and has_approval(pr)
         title = AI_PASS if passed else PEER_PASS if approved else NEEDS_PEER
-        if check.status != "completed" or check.output.title != title:
-            check.edit(
-                status="completed",
-                conclusion="success" if passed or approved else "action_required",
-                output={
-                    "title": title,
-                    "summary": summary[:60000],
-                    "text": REVIEW_NOTICE,
-                },
-                actions=[],
+        changed = check.status != "completed" or check.output.title != title
+        check.edit(
+            status="completed",
+            conclusion="success" if passed or approved else "action_required",
+            output={
+                "title": title,
+                "summary": summary[:60000],
+                "text": REVIEW_NOTICE,
+            },
+            actions=[],
+        )
+        if changed and comment_id is not None:
+            set_review_reaction(
+                repo, job["pr"], comment_id, "+1" if passed or approved else "-1"
             )
-            if comment_id is not None:
-                set_review_reaction(
-                    repo, job["pr"], comment_id, "+1" if passed or approved else "-1"
-                )
 
         if deploy and (passed or approved):
             execute(

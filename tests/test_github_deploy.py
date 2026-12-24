@@ -73,11 +73,11 @@ def test_signed_request_executes_without_legacy_credentials(
     )
 
 
-def test_check_button_requires_a_signed_requested_action(client, monkeypatch):
-    payload = {
-        "action": "requested_action",
-        "requested_action": {"identifier": "security_review"},
-    }
+@pytest.mark.parametrize("action", ["requested_action", "rerequested"])
+def test_check_request_requires_a_signed_event(client, monkeypatch, action):
+    payload = {"action": action}
+    if action == "requested_action":
+        payload["requested_action"] = {"identifier": "security_review"}
     click = Mock(return_value=True)
     monkeypatch.setattr(github_deploy.pr_security, "request_check_action", click)
     assert (
