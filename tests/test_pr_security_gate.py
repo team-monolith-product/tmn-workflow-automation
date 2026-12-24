@@ -43,16 +43,31 @@ def database(monkeypatch):
             )
 
 
-def test_delivery_replay_and_distinct_request(database):
-    for command, comment in [
-        ("review", 45),
-        ("review", 45),
-        ("deploy", 46),
-        ("review", 47),
-    ]:
-        pr_security.enqueue(REPO, 5, BASE, HEAD, 9, comment, command)
-    with connect() as db:
-        assert db.execute("select count(*) n from pr_security_job").fetchone()["n"] == 3
+def request(command, comment=45, actor="dev"):
+    pr_security.queue_request(
+        9,
+        dict(
+            repository=REPO,
+            issue_number="5",
+            comment_id=str(comment),
+            actor=actor,
+            command=command,
+        ),
+    )
+
+
+def test_new_base_requires_a_fresh_check_for_the_same_head(gate):
+    request("review")
+    assert pr_security.work_once()
+    gate.pr.base.sha = "c" * 40
+    assert not rerequest()
+    request("review", 46)
+    assert pr_security.work_once()
+    assert [call.args[2] for call in gate.model.call_args_list] == [
+        BASE,
+        gate.pr.base.sha,
+    ]
+    assert not pr_security.work_once()
 
 
 def test_review_approval_is_current_and_human():
@@ -195,10 +210,16 @@ def prompt(github_gate, monkeypatch):
 
     def execute(statement, params):
         nonlocal row
-        if statement.startswith("SELECT check_id,head_sha"):
+        if "FROM pr_security_prompt" in statement:
             return Mock(fetchone=Mock(return_value=row))
         if statement.startswith("INSERT INTO pr_security_prompt"):
-            row = dict(head_sha=params[2], base_ref=params[3], check_id=params[5])
+            row = dict(
+                head_sha=params[2],
+                base_ref=params[3],
+                check_id=params[5],
+                base_sha=None,
+                active=None,
+            )
         elif "pr_security_job" in statement:
             pytest.fail("A check update must not queue a security review")
         return None
@@ -411,7 +432,7 @@ def test_managed_prefix_is_checked_before_ai_and_deployment(gate):
     assert pr_security.prepare_review(REPO, 5, 9)
     assert gate.checks[1].output.title == agents_policy.TITLE
     peer_review(pr)
-    pr_security.enqueue(REPO, 5, BASE, HEAD, 9, 45, "deploy")
+    request("deploy")
     assert pr_security.work_once()
     gate.model.assert_not_called()
     gate.deploy.assert_not_called()
@@ -471,8 +492,8 @@ def test_all_commits_beyond_the_pr_api_limit_are_checked(prompt, monkeypatch):
 @pytest.mark.parametrize("command", ["deploy", "review"])
 def test_missing_prompt_blocks_queued_work_even_with_approval(gate, command):
     peer_review(gate.pr)
+    request(command)
     gate.pr.get_commits.side_effect = lambda: [make_commit(HEAD, "Missing")]
-    pr_security.enqueue(REPO, 5, BASE, HEAD, 9, 45, command)
     assert pr_security.work_once()
     assert gate.checks[1].conclusion == "failure"
     assert gate.checks[1].output.title == pr_human_prompt.TITLE
@@ -486,10 +507,7 @@ def test_missing_prompt_blocks_queued_work_even_with_approval(gate, command):
 def test_missing_prompt_after_base_change_preserves_peer_requirement(gate, command):
     from service.pr_security_review import CommitSecurityReview
 
-    if command == "review":
-        assert pr_security.prepare_review(REPO, 5, 9, comment_id=45, actor="dev")
-    else:
-        pr_security.enqueue(REPO, 5, BASE, HEAD, 9, 45, "deploy")
+    request(command)
     assert pr_security.work_once()
     held = gate.checks[1]
     assert held.output.title == pr_security.NEEDS_PEER
@@ -520,7 +538,7 @@ def test_missing_prompt_after_base_change_preserves_peer_requirement(gate, comma
     gate.model.return_value = CommitSecurityReview(
         head_sha=HEAD, verdict="pass", summary="Access remains limited."
     )
-    pr_security.enqueue(REPO, 5, BASE, HEAD, 9, 46, "deploy")
+    request("deploy", 46)
     assert pr_security.work_once()
     gate.deploy.assert_not_called()
     assert held.output.title == pr_security.NEEDS_PEER
@@ -532,7 +550,7 @@ def test_missing_prompt_after_base_change_preserves_peer_requirement(gate, comma
 
 
 def test_held_deploy_resumes_only_after_current_peer_approval(gate):
-    pr_security.enqueue(REPO, 5, BASE, HEAD, 9, 45, "deploy")
+    request("deploy")
     assert pr_security.work_once()
     check = gate.checks[1]
     assert check.conclusion == "action_required"
@@ -553,12 +571,12 @@ def test_held_deploy_resumes_only_after_current_peer_approval(gate):
             "target_sha": BASE,
         },
     )
-    pr_security.enqueue(REPO, 5, BASE, HEAD, 9, 45, "deploy")
+    request("deploy")
     assert not pr_security.work_once()
 
 
 def test_merge_approval_can_be_dismissed_without_model_or_deployment(gate):
-    assert pr_security.prepare_review(REPO, 5, 9, comment_id=45, actor="dev")
+    request("review")
     gate.repo.get_issue.assert_called_once_with(5)
     gate.repo.get_issue.return_value.get_comment.assert_called_once_with(45)
     gate.comment.create_reaction.assert_called_once_with("eyes")
@@ -600,7 +618,7 @@ def test_merge_approval_can_be_dismissed_without_model_or_deployment(gate):
 
 
 def test_cancelled_comment_review_marks_the_request(gate):
-    assert pr_security.prepare_review(REPO, 5, 9, comment_id=45, actor="dev")
+    request("review")
     gate.pr.head.sha = "c" * 40
     assert pr_security.work_once()
     assert gate.comment.create_reaction.call_args_list == [call("eyes"), call("-1")]
@@ -609,36 +627,36 @@ def test_cancelled_comment_review_marks_the_request(gate):
 
 def test_deleted_comment_does_not_block_or_repeat_review(gate):
     gate.comment.create_reaction.side_effect = GithubException(404, {}, {})
-    assert pr_security.prepare_review(REPO, 5, 9, comment_id=45, actor="dev")
+    request("review")
     assert pr_security.work_once()
     assert gate.checks[1].conclusion == "action_required"
     assert not pr_security.work_once()
     gate.model.assert_called_once()
 
 
-def test_each_command_even_on_identical_head_gets_fresh_review(gate):
+def test_repeated_requests_share_one_review_per_base_and_head(gate):
     target = "c" * 40
     gate.repo.get_branch.return_value.commit.sha = target
     for n, command in enumerate(["review", "review", "deploy", "deploy"]):
-        pr_security.enqueue(
-            REPO, 5, target if command == "deploy" else BASE, HEAD, 9, 45 + n, command
-        )
-        assert pr_security.work_once()
-    assert gate.model.call_count == 4
-    assert [c.args[2] for c in gate.model.call_args_list] == [
-        BASE,
-        BASE,
-        target,
-        target,
-    ]
+        request(command, 45 + n)
+        assert pr_security.work_once() == (n in {0, 2})
+    assert [c.args[2] for c in gate.model.call_args_list] == [BASE, target]
     assert [c.kwargs["name"] for c in gate.repo.create_check_run.call_args_list] == [
-        pr_security.CHECK
-    ] * 2 + ["Deploy security review"] * 2
+        pr_security.CHECK,
+        pr_self_review.CHECK,
+        pr_security.DEPLOY_CHECK,
+    ]
+    peer_review(gate.pr)
+    assert pr_security.refresh_requested_checks("pull_request_review", event())
+    while pr_security.work_once():
+        pass
+    gate.deploy.assert_called_once()
+    assert gate.model.call_count == 2
 
 
 @pytest.mark.parametrize("changed", ["head", "target"])
 def test_obsolete_deploy_does_not_start_review(gate, changed):
-    pr_security.enqueue(REPO, 5, BASE, HEAD, 9, 45, "deploy")
+    request("deploy")
     if changed == "head":
         gate.pr.head.sha = "d" * 40
     else:
@@ -654,78 +672,42 @@ def test_push_during_review_cannot_publish_success_or_deploy(gate):
         return gate.model.return_value
 
     gate.model.side_effect = move
-    pr_security.enqueue(REPO, 5, BASE, HEAD, 9, 45, "deploy")
+    request("deploy")
     assert pr_security.work_once()
     assert gate.checks[1].conclusion == "cancelled"
     assert not pr_security.work_once()
     gate.deploy.assert_not_called()
 
 
-def test_fresh_pr_review_publishes_pass_after_a_held_check(gate):
-    from service.pr_security_review import CommitSecurityReview
-
-    inputs = {
-        "repository": REPO,
-        "issue_number": "5",
-        "comment_id": "45",
-        "actor": "dev",
-        "command": "review",
-    }
-    pr_security.queue_request(9, inputs)
+@pytest.mark.parametrize("command", ["review", "deploy"])
+@pytest.mark.parametrize("verdict", ["pass", "hold", "unavailable"])
+def test_identical_change_reuses_result_across_requests(gate, command, verdict):
+    gate.model.return_value.verdict = verdict
+    request("review")
     assert pr_security.work_once()
-    assert gate.checks[1].conclusion == "action_required"
-
-    gate.model.return_value = CommitSecurityReview(
-        head_sha=HEAD,
-        verdict="pass",
-        summary="Access remains limited.",
-    )
-    pr_security.queue_request(9, {**inputs, "comment_id": "46"})
-    assert pr_security.work_once()
-
-    assert gate.model.call_count == 2
-    assert gate.checks[1].conclusion == "action_required"
-    assert gate.checks[3].status == "completed"
-    assert gate.checks[3].conclusion == "success"
-    assert gate.checks[3].output.title == pr_security.AI_PASS
-    gate.deploy.assert_not_called()
-
-
-def test_fresh_pass_does_not_bypass_held_change_via_deploy(gate):
-    from service.pr_security_review import CommitSecurityReview
-
-    pr_security.enqueue(REPO, 5, BASE, HEAD, 9, 45, "review")
-    assert pr_security.work_once()
-    gate.model.return_value = CommitSecurityReview(
-        head_sha=HEAD,
-        verdict="pass",
-        summary="Access remains limited.",
-    )
-    pr_security.enqueue(REPO, 5, BASE, HEAD, 9, 46, "deploy")
-    assert pr_security.work_once()
-    assert gate.model.call_count == 2
-    assert gate.checks[2].conclusion == "action_required"
-    gate.deploy.assert_not_called()
-    peer_review(gate.pr)
-    pr_security.refresh_requested_checks("pull_request_review", event())
-    while pr_security.work_once():
-        pass
-    gate.deploy.assert_called_once()
-    assert gate.model.call_count == 2
+    request(command, 46)
+    assert pr_security.work_once() == (command == "deploy")
+    assert len(gate.checks) == (3 if command == "deploy" else 2)
+    if command == "deploy":
+        first, second = gate.checks[1], gate.checks[3]
+        assert second.output.summary == first.output.summary
+        assert second.output.title == first.output.title
+        assert second.conclusion == first.conclusion
+    if verdict != "pass":
+        gate.deploy.assert_not_called()
+        peer_review(gate.pr)
+        assert pr_security.refresh_requested_checks("pull_request_review", event())
+        while pr_security.work_once():
+            pass
+    assert gate.deploy.call_count == int(command == "deploy")
+    gate.model.assert_called_once()
 
 
 @pytest.mark.parametrize("command", ["review", "deploy"])
 def test_request_pins_current_head_and_uses_its_own_destination(gate, command):
     target = "c" * 40
     gate.repo.get_branch.return_value.commit.sha = target
-    inputs = {
-        "repository": REPO,
-        "issue_number": "5",
-        "comment_id": "56",
-        "actor": "dev",
-        "command": command,
-    }
-    pr_security.queue_request(9, inputs)
+    request(command)
     assert pr_security.work_once()
     gate.model.assert_called_once_with(
         REPO, 5, target if command == "deploy" else BASE, HEAD, "read-only-token"
@@ -751,6 +733,104 @@ def button(check_id=1, head=HEAD, installation=9):
     }
 
 
+def rerequest(name=pr_security.CHECK, **fields):
+    payload = button()
+    payload.pop("requested_action")
+    payload["action"] = "rerequested"
+    payload["check_run"].update(name=name, app={"id": pr_self_review.DEPLOY_APP_ID})
+    payload["check_run"].update(fields)
+    return pr_security.refresh_requested_checks("check_run", payload)
+
+
+def test_rerequest_starts_pending_check_and_refreshes_approval(gate):
+    assert pr_security.prepare_review(REPO, 5, 9)
+    assert rerequest()
+    assert rerequest()
+    assert pr_security.work_once()
+    assert not pr_security.work_once()
+    assert gate.checks[1].output.title == pr_security.NEEDS_PEER
+    peer_review(gate.pr)
+    assert rerequest()
+    assert pr_security.work_once()
+    assert gate.checks[1].output.title == pr_security.PEER_PASS
+    gate.pr.get_reviews.return_value = []
+    assert rerequest()
+    assert pr_security.work_once()
+    assert gate.checks[1].output.title == pr_security.NEEDS_PEER
+    gate.model.assert_called_once()
+    gate.deploy.assert_not_called()
+
+
+def test_rerequest_deploy_checks_identity_permission_and_pinned_pair(gate):
+    request("deploy")
+    assert pr_security.work_once()
+    name = pr_security.DEPLOY_CHECK
+    assert not rerequest()
+    assert not rerequest(name, app={"id": 32})
+    assert not rerequest(name, id=99)
+    assert not rerequest(name, head_sha="c" * 40)
+    gate.pr.head.sha = "b" * 39 + "a"
+    assert not rerequest(name)
+    gate.pr.head.sha = HEAD
+    gate.repo.get_collaborator_permission.return_value = "read"
+    assert not rerequest(name)
+    gate.repo.get_collaborator_permission.return_value = "write"
+    gate.repo.get_branch.return_value.commit.sha = "d" * 40
+    assert not rerequest(name)
+    gate.repo.get_branch.return_value.commit.sha = BASE
+    assert not pr_security.work_once()
+    assert rerequest(name)
+    assert pr_security.work_once()
+    gate.deploy.assert_not_called()
+    assert gate.checks[1].output.title == pr_security.NEEDS_PEER
+    peer_review(gate.pr)
+    assert rerequest(name)
+    assert pr_security.work_once()
+    assert not rerequest(name)
+    assert not pr_security.work_once()
+    gate.deploy.assert_called_once()
+    gate.model.assert_called_once()
+
+
+def test_same_change_queued_during_review_uses_first_result(gate):
+    def concurrent_request(*args):
+        request("deploy", 46)
+        assert not pr_security.work_once()
+        return gate.model.return_value
+
+    gate.model.side_effect = concurrent_request
+    request("review")
+    assert pr_security.work_once()
+    assert pr_security.work_once()
+    gate.model.assert_called_once()
+    gate.deploy.assert_not_called()
+
+
+def test_previous_peer_approval_cannot_be_reused_after_dismissal(gate):
+    peer_review(gate.pr)
+    request("review")
+    assert pr_security.work_once()
+    assert gate.checks[1].output.title == pr_security.PEER_PASS
+    gate.pr.get_reviews.return_value = []
+    request("deploy", 46)
+    assert pr_security.work_once()
+    assert gate.checks[3].output.title == pr_security.NEEDS_PEER
+    gate.deploy.assert_not_called()
+    gate.model.assert_called_once()
+
+
+def test_refresh_updates_request_help_once_without_starting_a_review(prompt):
+    assert pr_security.prepare_review(REPO, 5, 9)
+    check = prompt.checks[1]
+    check.output.summary = "기존 안내"
+    assert pr_security.prepare_review(REPO, 5, 9)
+    assert pr_security.prepare_review(REPO, 5, 9)
+    check.edit.assert_called_once()
+    assert check.output.summary == pr_security.REQUEST_HELP
+    assert check.edit.call_args.kwargs["actions"] == [pr_security.REQUEST_ACTION]
+    prompt.model.assert_not_called()
+
+
 def test_placeholder_button_and_result_share_one_check(gate):
     for action in ("opened", "opened", "synchronize", "reopened"):
         assert pr_security.refresh_requested_checks("pull_request", event(action))
@@ -761,6 +841,8 @@ def test_placeholder_button_and_result_share_one_check(gate):
     assert len(args["actions"][0]["identifier"]) <= 20
     assert args["output"]["title"] == pr_security.REQUEST_TITLE
     assert pr_security.REVIEW_COMMAND in args["output"]["summary"]
+    assert pr_security.REVIEW_NOTICE in args["output"]["summary"]
+    assert "/deploy" in args["output"]["summary"]
     assert args["conclusion"] == "action_required"
     assert args["head_sha"] == HEAD
     assert not pr_security.work_once()
@@ -779,7 +861,13 @@ def test_placeholder_button_and_result_share_one_check(gate):
         "completed",
     ]
     assert gate.checks[1].output.title == pr_security.NEEDS_PEER
+    assert (
+        gate.checks[1].edit.call_args_list[0].kwargs["output"]
+        == pr_security.REVIEW_IN_PROGRESS
+    )
     assert gate.checks[1].edit.call_args.kwargs["actions"] == []
+    assert pr_security.prepare_review(REPO, 5, 9)
+    assert gate.checks[1].output.title == pr_security.NEEDS_PEER
     peer_review(gate.pr)
     assert pr_security.refresh_requested_checks("pull_request_review", event())
     assert pr_security.work_once()
@@ -790,17 +878,10 @@ def test_placeholder_button_and_result_share_one_check(gate):
 
 
 def test_comment_uses_button_check_when_webhooks_arrive_out_of_order(gate):
-    inputs = {
-        "repository": REPO,
-        "issue_number": "5",
-        "comment_id": "56",
-        "actor": "dev",
-        "command": "review",
-    }
-    pr_security.queue_request(9, inputs)
+    request("review")
     assert pr_security.refresh_requested_checks("pull_request", event("opened"))
     assert pr_security.refresh_requested_checks("check_run", button())
-    pr_security.queue_request(9, inputs)
+    request("review")
     assert pr_security.work_once()
     assert not pr_security.work_once()
     assert gate.comment.create_reaction.call_args_list == [call("eyes"), call("-1")]
@@ -848,24 +929,16 @@ def test_base_can_advance_before_click_and_moving_during_review_restores_button(
 @pytest.mark.parametrize("command", ["review", "deploy"])
 def test_outside_comment_cannot_request_review_or_deploy(gate, command):
     gate.repo.get_collaborator_permission.return_value = "read"
-    pr_security.queue_request(
-        9,
-        {
-            "repository": REPO,
-            "issue_number": "5",
-            "comment_id": "10",
-            "actor": "visitor",
-            "command": command,
-        },
-    )
+    request(command, actor="visitor")
     assert not pr_security.work_once()
     gate.deploy.assert_not_called()
     gate.model.assert_not_called()
     gate.repo.get_issue.assert_not_called()
 
 
+@pytest.mark.parametrize("command", ["review", "deploy"])
 @pytest.mark.parametrize("verdict", ["pass", "hold", "unavailable"])
-def test_check_publishes_terra_summary(gate, verdict):
+def test_check_publishes_terra_summary(gate, verdict, command):
     from service.pr_security_review import CommitSecurityReview
 
     summary = "The server-side authorization relevant to this change is described here."
@@ -873,14 +946,22 @@ def test_check_publishes_terra_summary(gate, verdict):
         head_sha=HEAD, verdict=verdict, summary=summary
     )
 
-    pr_security.enqueue(REPO, 5, BASE, HEAD, 9, 45, "review")
+    request(command)
     assert pr_security.work_once()
     check = gate.checks[1]
-    assert check.output.summary == summary
-    assert check.conclusion == ("success" if verdict == "pass" else "action_required")
-    gate.comment.create_reaction.assert_called_once_with(
-        "+1" if verdict == "pass" else "-1"
+    progress = (
+        check.edit.call_args_list[0].kwargs["output"]
+        if command == "review"
+        else gate.repo.create_check_run.call_args.kwargs["output"]
     )
+    assert progress == pr_security.REVIEW_IN_PROGRESS
+    assert check.output.summary == summary
+    assert check.output.text == pr_security.REVIEW_NOTICE
+    assert check.conclusion == ("success" if verdict == "pass" else "action_required")
+    if command == "review":
+        gate.comment.create_reaction.assert_called_with(
+            "+1" if verdict == "pass" else "-1"
+        )
 
 
 @pytest.mark.parametrize("visibility", ["public", "private"])
