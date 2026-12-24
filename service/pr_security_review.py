@@ -11,8 +11,6 @@ from typing import Annotated, Literal
 import requests
 from pydantic import BaseModel, ConfigDict, StringConstraints
 
-from service.review_budget import SANDBOX_SESSION_CENTS, ReviewBudget
-
 MODEL = "gpt-6.1-terra"
 OPENAI_API = "https://api.openai.com/v1"
 AGENTS_API = f"{OPENAI_API}/agents/sessions"
@@ -115,8 +113,6 @@ def review_repository(
         "head_sha": head,
     }
     with github_vault(token, headers) as vault:
-        budget = ReviewBudget()
-        reservation = budget.reserve_session()
         created = requests.post(
             AGENTS_API,
             headers=headers,
@@ -142,19 +138,14 @@ def review_repository(
                     "setup_commands": [{"command": GIT_SETUP}],
                 },
                 "vault_ids": [vault],
-                "spend_control": {"limit": SANDBOX_SESSION_CENTS},
                 "input": json.dumps(target),
             },
             timeout=45,
         )
-        if 400 <= created.status_code < 500:
-            budget.release_session(reservation)
         created.raise_for_status()
         session_url = f"{AGENTS_API}/{created.json()['id']}"
         try:
             turn = wait_for_turn(session_url, headers)
-            if turn.get("usage") is not None:
-                budget.settle_session(reservation, turn["usage"])
             if turn["status"] != "completed":
                 code = (turn.get("error") or {}).get("code", turn["status"])
                 raise ReviewUnavailable(
@@ -178,20 +169,18 @@ def wait_for_turn(session_url: str, headers: dict[str, str]) -> dict:
         turns = response.json()["data"]
         if turns:
             turn = turns[0]
-            if turn["status"] in {"failed", "cancelled"} or (
-                turn["status"] == "completed" and turn.get("usage") is not None
-            ):
+            if turn["status"] in {"completed", "failed", "cancelled"}:
                 return turn
         else:
             session = requests.get(session_url, headers=headers, timeout=30)
             session.raise_for_status()
             status = session.json()["status"]
-            if status in {"failed", "budget_reached"}:
+            if status == "failed":
                 raise ReviewUnavailable(
                     f"Terra 셸 검사를 시작하지 못했습니다 ({status})."
                 )
         time.sleep(3)
-    raise ReviewUnavailable("Terra 셸 검사 또는 사용량 확인 시간이 초과됐습니다.")
+    raise ReviewUnavailable("Terra 셸 검사 시간이 초과됐습니다.")
 
 
 def read_review(

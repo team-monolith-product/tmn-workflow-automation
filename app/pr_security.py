@@ -17,7 +17,6 @@ from requests import RequestException
 from app import agents_policy, pr_human_prompt, pr_self_review
 from service.db import connect
 from service.pr_security_review import ReviewUnavailable, review_repository
-from service.review_budget import BudgetExhausted
 
 REVIEW_COMMAND = "/security-review"
 CHECK = "보안 검사"
@@ -413,7 +412,7 @@ def judge(job, repo):
             job["repository"], job["pr"], job["base_sha"], job["head_sha"], token
         )
         return {"verdict": result.verdict, "summary": result.summary}
-    except (ReviewUnavailable, BudgetExhausted) as error:
+    except ReviewUnavailable as error:
         return {"verdict": "unavailable", "summary": str(error)}
     except Exception:
         if job["attempts"] < 1:

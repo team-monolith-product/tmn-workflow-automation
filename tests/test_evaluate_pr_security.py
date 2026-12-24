@@ -1,6 +1,5 @@
 import hashlib
 import json
-import os
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -132,15 +131,11 @@ def test_resize_and_reject_duplicate_ids(monkeypatch, dataset):
 
 def test_scenario_uses_same_policy_without_label_or_git_token(monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
-    budget = Mock()
-    factory = Mock(return_value=budget)
-    monkeypatch.setattr(evaluation, "ReviewBudget", factory)
     content = "A proposed change"
     digest = hashlib.sha1(content.encode(), usedforsecurity=False).hexdigest()
     result = {"head_sha": digest, "verdict": "hold", "summary": "검사"}
     response = Mock(status_code=200)
     response.json.return_value = {
-        "usage": {},
         "status": "completed",
         "output": [
             {
@@ -159,10 +154,6 @@ def test_scenario_uses_same_policy_without_label_or_git_token(monkeypatch):
     assert json.loads(payload["input"]) == {"head_sha": digest, "scenario": content}
     assert payload["instructions"].startswith(evaluation.security.INSTRUCTIONS)
     assert "git-token" not in json.dumps(payload)
-    factory.assert_called_once_with(sandbox=False)
-    budget.settle_session.assert_called_once_with(
-        budget.reserve_session.return_value, {}
-    )
 
 
 def test_bundled_cases():
@@ -263,13 +254,10 @@ def test_unresolved_pr_stops_before_evaluation(monkeypatch, body, message):
         evaluation.resolve_pull_requests([{"pr_id": "PR_first"}], "token")
 
 
-def test_main_saves_sensitive_set_and_counts_scenario_cost(
+def test_main_saves_sensitive_set_and_reports_results(
     monkeypatch, tmp_path, dataset, capsys
 ):
-    if not os.environ.get("PR_SECURITY_TEST_DSN"):
-        pytest.skip("PR_SECURITY_TEST_DSN is required for PostgreSQL integration")
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
-    monkeypatch.setenv("KNOWLEDGE_DATABASE_URL", "")
     path = tmp_path / "corpus.json"
     cases = dataset[:10]
     path.write_text(json.dumps(cases))
@@ -292,11 +280,6 @@ def test_main_saves_sensitive_set_and_counts_scenario_cost(
         response = Mock(status_code=200)
         response.json.return_value = {
             "status": "completed",
-            "usage": {
-                "input_tokens": 1000,
-                "output_tokens": 0,
-                "input_tokens_details": {"cached_tokens": 0},
-            },
             "output": [
                 {
                     "type": "message",
@@ -311,9 +294,8 @@ def test_main_saves_sensitive_set_and_counts_scenario_cost(
     first = json.loads(capsys.readouterr().out.splitlines()[-1])
     assert first["focus_total"] == 1
     assert first["sensitive_total"] == 2
-    assert first["calls"] == 10
+    assert first["total"] == 10
     assert first["correct"] == 9
-    assert first["estimated_usd"] == pytest.approx(0.00625)
     assert "4" in json.loads(state.read_text())["sensitive"]
     monkeypatch.setattr(
         evaluation.sys,
@@ -322,12 +304,12 @@ def test_main_saves_sensitive_set_and_counts_scenario_cost(
     )
     assert evaluation.main() == 1
     second = json.loads(capsys.readouterr().out.splitlines()[-1])
-    assert second["focus_total"] == second["sensitive_total"] == second["calls"] == 1
+    assert second["focus_total"] == second["sensitive_total"] == second["total"] == 1
     assert second["skipped"] == 9
     monkeypatch.setattr(evaluation.sys, "argv", ["evaluate", "--dataset", str(path)])
     assert evaluation.main() == 1
     third = json.loads(capsys.readouterr().out.splitlines()[-1])
     assert third["focus_total"] == 0
-    assert third["calls"] == 2
+    assert third["total"] == 2
     assert third["skipped"] == 8
     assert json.loads(path.read_text()) == cases

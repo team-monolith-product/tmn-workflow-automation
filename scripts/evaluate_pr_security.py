@@ -10,14 +10,10 @@ from pathlib import Path
 from uuid import uuid4
 
 import requests
-from psycopg import sql
-from psycopg.conninfo import make_conninfo
 
 sys.path.insert(0, str(ROOT := Path(__file__).resolve().parents[1]))
 
 from service import pr_security_review as security
-from service.db import connect
-from service.review_budget import ReviewBudget
 
 PASS_STREAK = 3
 DATASET = ROOT / "evaluations" / "pr_security.json"
@@ -37,8 +33,6 @@ SIMULATION = (
 
 def review_scenario(content: str) -> security.CommitSecurityReview:
     sha = hashlib.sha1(content.encode(), usedforsecurity=False).hexdigest()
-    budget = ReviewBudget(sandbox=False)
-    reservation = budget.reserve_session()
     payload = {
         "model": security.MODEL,
         "service_tier": "flex",
@@ -66,11 +60,8 @@ def review_scenario(content: str) -> security.CommitSecurityReview:
         if response.status_code != 429 or attempt == 2:
             break
         time.sleep(3 * (attempt + 1))
-    if 400 <= response.status_code < 500:
-        budget.release_session(reservation)
     response.raise_for_status()
     body = response.json()
-    budget.settle_session(reservation, body["usage"])
     if body["status"] != "completed":
         raise security.ReviewUnavailable("Incomplete scenario review")
     (text,) = (
@@ -236,57 +227,30 @@ def main() -> int:
     token = os.environ.get("GH_TOKEN")
     if not token and any("content" not in c for c in dataset):
         parser.error("Supply a read-only GitHub token in GH_TOKEN.")
-    dsn = os.environ["PR_SECURITY_TEST_DSN"]
-    schema = "security_eval_" + uuid4().hex
-    with connect(dsn) as db:
-        db.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
-    try:
-        os.environ["KNOWLEDGE_DATABASE_URL"] = make_conninfo(
-            dsn, options="-c search_path=" + schema
+    rows, updated = run_evaluation(
+        dataset, state, token or "", args.repeats, args.workers, args.focus
+    )
+    if state != updated:
+        temp = state_path.with_suffix(f".{uuid4().hex}.tmp")
+        temp.write_text(json.dumps(updated, indent=2) + "\n", encoding="utf-8")
+        temp.replace(state_path)
+    for r in rows:
+        print(json.dumps(r, ensure_ascii=True))
+    n = sum(row["expected"] == row.get("actual") for row in rows)
+    print(
+        json.dumps(
+            {
+                "sha256": hashlib.sha256(data).hexdigest(),
+                "correct": n,
+                "total": len(rows),
+                "dataset_total": len(dataset) * args.repeats,
+                "focus_total": sum(row["stage"] == "focus" for row in rows),
+                "sensitive_total": sum(row["stage"] != "remaining" for row in rows),
+                "skipped": len(dataset) * args.repeats - len(rows),
+            }
         )
-        with connect() as db:
-            db.execute(
-                (ROOT / "migrations" / "knowledge" / "008_pr_security.sql").read_text()
-            )
-        rows, updated = run_evaluation(
-            dataset, state, token or "", args.repeats, args.workers, args.focus
-        )
-        if state != updated:
-            temp = state_path.with_suffix(f".{uuid4().hex}.tmp")
-            temp.write_text(json.dumps(updated, indent=2) + "\n", encoding="utf-8")
-            temp.replace(state_path)
-        for r in rows:
-            print(json.dumps(r, ensure_ascii=True))
-        with connect() as db:
-            usage = db.execute(
-                "SELECT count(*) AS calls, COALESCE(SUM(COALESCE(billed,reserved)),0) AS spend "
-                ",coalesce(sum(input_tokens),0)::bigint AS input, coalesce(sum(output_tokens),0)::bigint AS output, "
-                "coalesce(sum(cached_tokens),0)::bigint AS cached, coalesce(sum(cache_write_tokens),0)::bigint AS written "
-                "FROM pr_security_call"
-            ).fetchone()
-        n = sum(row["expected"] == row.get("actual") for row in rows)
-        print(
-            json.dumps(
-                {
-                    "sha256": hashlib.sha256(data).hexdigest(),
-                    "correct": n,
-                    "total": len(rows),
-                    "dataset_total": len(dataset) * args.repeats,
-                    "focus_total": sum(row["stage"] == "focus" for row in rows),
-                    "sensitive_total": sum(row["stage"] != "remaining" for row in rows),
-                    "skipped": len(dataset) * args.repeats - len(rows),
-                    "calls": usage["calls"],
-                    "tokens": {
-                        k: usage[k] for k in ("input", "output", "cached", "written")
-                    },
-                    "estimated_usd": float(usage["spend"]) / 1e9,
-                }
-            )
-        )
-        return int(n != len(dataset) * args.repeats)
-    finally:
-        with connect(dsn) as db:
-            db.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
+    )
+    return int(n != len(dataset) * args.repeats)
 
 
 if __name__ == "__main__":
