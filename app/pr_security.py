@@ -28,10 +28,7 @@ REQUEST_ACTION = {
     "description": "현재 PR 커밋을 Terra로 검사합니다.",
     "identifier": "security_review",
 }
-REVIEW_NOTICE = (
-    "검사 비용을 줄이려면 같은 변경 사항을 반복해서 검사하지 마세요. "
-    "대상 브랜치와 PR의 커밋이 모두 같으면 다시 요청해도 기존 판정을 사용합니다."
-)
+REVIEW_NOTICE = "PR당 1회 호출을 권장합니다."
 REQUEST_HELP = (
     f"{REVIEW_NOTICE}\n\n"
     f"- 병합 직전에 **보안 검사 실행**을 누르거나 PR에 `{REVIEW_COMMAND}` 댓글을 남겨 주세요.\n"
