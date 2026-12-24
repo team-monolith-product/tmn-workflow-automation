@@ -1,5 +1,4 @@
 import os
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, call
@@ -13,7 +12,6 @@ from psycopg.conninfo import make_conninfo
 
 from app import agents_policy, pr_human_prompt, pr_security, pr_self_review
 from service.db import connect
-from service.review_budget import BudgetExhausted, ReviewBudget
 
 ROOT = Path(__file__).resolve().parents[1]
 HEAD = "b" * 40
@@ -45,41 +43,6 @@ def database(monkeypatch):
             )
 
 
-def test_budget_is_shared_atomic_and_settlement_is_idempotent(database, monkeypatch):
-    import service.review_budget as module
-
-    ceiling = (
-        module.SANDBOX_SESSION_CENTS * module.NANODOLLARS_PER_CENT
-        + module.SANDBOX_NANODOLLARS
-    )
-    monkeypatch.setattr(module, "MONTHLY_NANODOLLARS", 2 * ceiling)
-    budget = ReviewBudget()
-
-    def reservation(_):
-        try:
-            return budget.reserve_session()
-        except BudgetExhausted:
-            return None
-
-    with ThreadPoolExecutor(6) as pool:
-        calls = [c for c in pool.map(reservation, range(8)) if c]
-    assert len(calls) == 2
-    usage = {
-        "input_tokens": 1000,
-        "output_tokens": 0,
-        "input_tokens_details": {"cached_tokens": 0, "cache_write_tokens": 1000},
-    }
-    for _ in range(2):
-        budget.settle_session(calls[0], usage)
-    with connect() as db:
-        assert (
-            db.execute("SELECT nanodollars FROM pr_security_spend").fetchone()[
-                "nanodollars"
-            ]
-            == ceiling + module.SANDBOX_NANODOLLARS + 625_000
-        )
-
-
 def test_delivery_replay_and_distinct_request(database):
     for command, comment in [
         ("review", 45),
@@ -90,32 +53,6 @@ def test_delivery_replay_and_distinct_request(database):
         pr_security.enqueue(REPO, 5, BASE, HEAD, 9, comment, command)
     with connect() as db:
         assert db.execute("select count(*) n from pr_security_job").fetchone()["n"] == 3
-
-
-def test_sandbox_session_uses_the_shared_review_budget(database, monkeypatch):
-    import service.review_budget as module
-
-    ceiling = (
-        module.SANDBOX_SESSION_CENTS * module.NANODOLLARS_PER_CENT
-        + module.SANDBOX_NANODOLLARS
-    )
-    monkeypatch.setattr(module, "MONTHLY_NANODOLLARS", ceiling)
-    budget = ReviewBudget()
-    session = budget.reserve_session()
-    with pytest.raises(BudgetExhausted):
-        budget.reserve_session()
-    budget.settle_session(
-        session,
-        {
-            "input_tokens": 1000,
-            "output_tokens": 0,
-            "input_tokens_details": {"cached_tokens": 0},
-        },
-    )
-    with connect() as db:
-        cost = db.execute("SELECT reserved,billed FROM pr_security_call").fetchone()
-    assert cost["reserved"] == ceiling
-    assert cost["billed"] == module.SANDBOX_NANODOLLARS + 625_000
 
 
 def test_review_approval_is_current_and_human():
@@ -909,7 +846,7 @@ def test_base_can_advance_before_click_and_moving_during_review_restores_button(
 
 
 @pytest.mark.parametrize("command", ["review", "deploy"])
-def test_outside_comment_cannot_spend_budget_or_deploy(gate, command):
+def test_outside_comment_cannot_request_review_or_deploy(gate, command):
     gate.repo.get_collaborator_permission.return_value = "read"
     pr_security.queue_request(
         9,

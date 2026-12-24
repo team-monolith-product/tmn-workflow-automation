@@ -1,21 +1,3 @@
-CREATE TABLE pr_security_spend (
-    period date PRIMARY KEY,
-    nanodollars bigint NOT NULL CHECK (nanodollars >= 0)
-);
-
-CREATE TABLE pr_security_call (
-    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    period date NOT NULL REFERENCES pr_security_spend,
-    reserved bigint NOT NULL,
-    billed bigint,
-    created_at timestamptz NOT NULL DEFAULT now(),
-    input_tokens integer,
-    cached_tokens integer,
-    cache_write_tokens integer,
-    output_tokens integer,
-    flex boolean
-);
-
 CREATE TABLE pr_security_job (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     repository text NOT NULL,

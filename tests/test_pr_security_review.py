@@ -33,7 +33,6 @@ def response(status=200, **body):
 def test_review_uses_shell_and_scoped_credentials(
     monkeypatch, verdict, executed, reported_head
 ):
-    budget = Mock()
     summary = "The PR changes the authorization check."
     post = Mock(
         side_effect=[
@@ -46,7 +45,7 @@ def test_review_uses_shell_and_scoped_credentials(
     delete = Mock(return_value=response())
     get = Mock(
         side_effect=[
-            response(data=[{"id": "turn", "status": "completed", "usage": {}}]),
+            response(data=[{"id": "turn", "status": "completed"}]),
             response(
                 has_more=False,
                 data=[
@@ -80,7 +79,6 @@ def test_review_uses_shell_and_scoped_credentials(
         ]
     )
     monkeypatch.setenv("OPENAI_API_KEY", "openai-test-key")
-    monkeypatch.setattr(security, "ReviewBudget", lambda: budget)
     monkeypatch.setattr(security.requests, "post", post)
     monkeypatch.setattr(security.requests, "get", get)
     monkeypatch.setattr(security.requests, "delete", delete)
@@ -131,13 +129,9 @@ def test_review_uses_shell_and_scoped_credentials(
         call(SESSION, headers=session.kwargs["headers"], timeout=30),
         call(VAULT, headers=session.kwargs["headers"], timeout=30),
     ]
-    budget.settle_session.assert_called_once_with(
-        budget.reserve_session.return_value, {}
-    )
 
 
-def test_session_creation_rejection_releases_budget_and_removes_vault(monkeypatch):
-    budget = Mock()
+def test_session_creation_rejection_removes_vault(monkeypatch):
     denied = response(400)
     denied.raise_for_status.side_effect = security.requests.HTTPError("denied")
     post = Mock(
@@ -150,14 +144,12 @@ def test_session_creation_rejection_releases_budget_and_removes_vault(monkeypatc
     )
     delete = Mock(return_value=response())
     monkeypatch.setenv("OPENAI_API_KEY", "openai-test-key")
-    monkeypatch.setattr(security, "ReviewBudget", lambda: budget)
     monkeypatch.setattr(security.requests, "post", post)
     monkeypatch.setattr(security.requests, "delete", delete)
 
     with pytest.raises(security.requests.HTTPError):
         security.review_repository(REPOSITORY, 45, BASE, HEAD, TOKEN)
 
-    budget.release_session.assert_called_once_with(budget.reserve_session.return_value)
     delete.assert_called_once_with(
         VAULT, headers=post.call_args.kwargs["headers"], timeout=30
     )
