@@ -55,7 +55,7 @@ dependencies = [
 [dependency-groups]
 dev = [
     { include-group = "lint" },
-    "playwright==1.66.0",
+    "playwright==1.66.1",
     "pytest",
     "pytest-asyncio",
 ]
