@@ -191,6 +191,15 @@ scheduled_jobs:
       day_of_week: mon-fri
     business_day_only: true
 
+  - name: sync_vacation_status
+    module: scripts.sync_vacation_status
+    function: main
+    cron:
+      hour: "7-18"
+      minute: "*/30"
+      day_of_week: mon-fri
+    business_day_only: true
+
   - name: notify_worktime_left
     module: scripts.notify_worktime_left
     function: main
