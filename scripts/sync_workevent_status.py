@@ -20,6 +20,7 @@ from service.slack import get_users_by_email
 KST = timezone(timedelta(hours=9))
 CONFIRMED_STATUSES = {"APPROVED", "INFORMED"}
 VACATION = ("휴가", ":palm_tree:")
+HOLIDAY_WORK = ("휴일근로", ":computer:")
 STATUS_BY_KEYWORD = {
     "예비군": ("예비군", ":palm_tree:"),
     "민방위": ("민방위", ":palm_tree:"),
@@ -31,8 +32,8 @@ STATUS_BY_KEYWORD = {
     "건강검진": VACATION,
     "외근": ("외근", ":car:"),
     "재택": ("재택", ":house:"),
+    "휴일근로": HOLIDAY_WORK,
 }
-HIDDEN_KEYWORD = "휴일근로"
 LOOKAHEAD_DAYS = 30
 KOREAN_WEEKDAY = "월화수목금토일"
 PARTIAL_DAY_SUFFIXES = ("(오전)", "(오후)", "(시간)")
@@ -84,8 +85,6 @@ def get_work_statuses(
         if event["status"] not in CONFIRMED_STATUSES or not event["email"]:
             continue
         kind = kinds.get(event["wk_event"]) or event["event_name"]
-        if HIDDEN_KEYWORD in kind:
-            continue
         display = get_display(kind)
         if display is None:
             print(f"[근태 상태] 등록되지 않은 근태 종류: {kind}")
@@ -131,7 +130,9 @@ def extend_end(current: WorkPeriod, periods: list[WorkPeriod]) -> datetime:
         if period.display != current.display or period.end.time() != time.min:
             continue
         next_workday = end
-        while not is_business_day(next_workday.date()):
+        while current.display != HOLIDAY_WORK and not is_business_day(
+            next_workday.date()
+        ):
             next_workday += timedelta(days=1)
         if period.start <= next_workday:
             end = max(end, period.end)

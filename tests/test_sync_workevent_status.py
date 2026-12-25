@@ -92,6 +92,10 @@ def test_field_work_is_shown_without_vacation_mark():
         ("외근-간주(오전)", "외근"),
         ("외근-간주(오후)", "외근"),
         ("재택근무", "재택"),
+        ("휴일근로", "휴일근로"),
+        ("휴일근로(오전)", "휴일근로"),
+        ("휴일근로(오후)", "휴일근로"),
+        ("휴일근로(시간)", "휴일근로"),
     ],
 )
 def test_every_kind_in_use_is_shown(kind, text):
@@ -102,10 +106,13 @@ def test_every_kind_in_use_is_shown(kind, text):
     assert status.text == f"{until}까지 {text}"
 
 
-@pytest.mark.parametrize("kind", ["휴일근로", "휴일근로(오전)"])
-def test_holiday_work_is_not_shown(kind, capsys):
-    assert get_work_statuses([event(kind)], {}, at(21, 9)) == {}
-    assert capsys.readouterr().out == ""
+def test_holiday_work_joins_only_consecutive_days():
+    saturday, sunday = event("휴일근로", 26, 26), event("휴일근로", 27, 27)
+    monday = event("휴일근로", 28, 28)
+    joined = get_work_statuses([saturday, sunday], {}, at(26, 9))
+    separate = get_work_statuses([saturday, monday], {}, at(26, 9))
+    assert joined[EMAIL].text == "12/27(일)까지 휴일근로"
+    assert separate[EMAIL].text == "12/26(토)까지 휴일근로"
 
 
 def test_unregistered_kind_is_reported(capsys):
