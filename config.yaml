@@ -191,8 +191,8 @@ scheduled_jobs:
       day_of_week: mon-fri
     business_day_only: true
 
-  - name: sync_vacation_status
-    module: scripts.sync_vacation_status
+  - name: sync_workevent_status
+    module: scripts.sync_workevent_status
     function: main
     cron:
       hour: "7-18"
