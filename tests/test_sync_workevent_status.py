@@ -68,9 +68,49 @@ def test_field_work_is_shown_without_vacation_mark():
     assert get_work_statuses([half], {}, at(21, 14)) == {EMAIL: field_work(at(21, 17))}
 
 
-@pytest.mark.parametrize("kind", ["휴일근로", "건강검진(오전)"])
-def test_other_events_are_not_shown(kind):
-    assert get_work_statuses([event(kind)], {}, at(21, 14)) == {}
+@pytest.mark.parametrize(
+    ("kind", "text"),
+    [
+        ("연차", "휴가"),
+        ("반차(오전)", "휴가"),
+        ("반차(오후)", "휴가"),
+        ("대체휴가", "휴가"),
+        ("대체휴가(오전)", "휴가"),
+        ("대체휴가(오후)", "휴가"),
+        ("대체휴가(시간)", "휴가"),
+        ("무급휴가", "휴가"),
+        ("본인 결혼 휴가", "휴가"),
+        ("본인 또는 배우자 조부모 사망휴가", "휴가"),
+        ("병가", "휴가"),
+        ("병가(오후)", "휴가"),
+        ("건강검진(오전)", "휴가"),
+        ("건강검진(오후)", "휴가"),
+        ("[공가] 예비군 공가", "예비군"),
+        ("[공가] 예비군 공가(오후)", "예비군"),
+        ("[공가] 민방위 공가", "민방위"),
+        ("외근-간주(종일)", "외근"),
+        ("외근-간주(오전)", "외근"),
+        ("외근-간주(오후)", "외근"),
+        ("재택근무", "재택"),
+    ],
+)
+def test_every_kind_in_use_is_shown(kind, text):
+    now = at(21, 10)
+    entry = event(kind, hours=("09:00:00", "11:00:00"))
+    status = get_work_statuses([entry], {}, now)[EMAIL]
+    until = "11:00" if kind.endswith(("(오전)", "(오후)", "(시간)")) else "12/21(월)"
+    assert status.text == f"{until}까지 {text}"
+
+
+@pytest.mark.parametrize("kind", ["휴일근로", "휴일근로(오전)"])
+def test_holiday_work_is_not_shown(kind, capsys):
+    assert get_work_statuses([event(kind)], {}, at(21, 9)) == {}
+    assert capsys.readouterr().out == ""
+
+
+def test_unregistered_kind_is_reported(capsys):
+    assert get_work_statuses([event("새 근태")], {}, at(21, 9)) == {}
+    assert "새 근태" in capsys.readouterr().out
 
 
 def test_unconfirmed_vacation_is_ignored():

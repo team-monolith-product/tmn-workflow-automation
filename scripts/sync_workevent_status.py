@@ -20,13 +20,19 @@ from service.slack import get_users_by_email
 KST = timezone(timedelta(hours=9))
 CONFIRMED_STATUSES = {"APPROVED", "INFORMED"}
 VACATION = ("휴가", ":palm_tree:")
-FIELD_WORK = ("외근", ":car:")
 STATUS_BY_KEYWORD = {
+    "예비군": ("예비군", ":palm_tree:"),
+    "민방위": ("민방위", ":palm_tree:"),
+    "공가": VACATION,
     "휴가": VACATION,
     "연차": VACATION,
     "반차": VACATION,
-    "외근": FIELD_WORK,
+    "병가": VACATION,
+    "건강검진": VACATION,
+    "외근": ("외근", ":car:"),
+    "재택": ("재택", ":house:"),
 }
+HIDDEN_KEYWORD = "휴일근로"
 LOOKAHEAD_DAYS = 30
 KOREAN_WEEKDAY = "월화수목금토일"
 PARTIAL_DAY_SUFFIXES = ("(오전)", "(오후)", "(시간)")
@@ -78,11 +84,14 @@ def get_work_statuses(
         if event["status"] not in CONFIRMED_STATUSES or not event["email"]:
             continue
         kind = kinds.get(event["wk_event"]) or event["event_name"]
-        for keyword, display in STATUS_BY_KEYWORD.items():
-            if keyword in kind:
-                window = get_event_window(event, kind)
-                periods[event["email"].casefold()].append(WorkPeriod(display, *window))
-                break
+        if HIDDEN_KEYWORD in kind:
+            continue
+        display = get_display(kind)
+        if display is None:
+            print(f"[근태 상태] 등록되지 않은 근태 종류: {kind}")
+            continue
+        window = get_event_window(event, kind)
+        periods[event["email"].casefold()].append(WorkPeriod(display, *window))
 
     statuses: dict[str, WorkStatus] = {}
     for email, own in periods.items():
@@ -91,6 +100,13 @@ def get_work_statuses(
             current = max(active, key=lambda period: period.end)
             statuses[email] = build_status(current.display, extend_end(current, own))
     return statuses
+
+
+def get_display(kind: str) -> tuple[str, str] | None:
+    for keyword, display in STATUS_BY_KEYWORD.items():
+        if keyword in kind:
+            return display
+    return None
 
 
 def get_event_window(event: dict, kind: str) -> tuple[datetime, datetime]:
