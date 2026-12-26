@@ -24,7 +24,7 @@ dependencies = [
     "lxml",
     "markdown",
     "matplotlib",
-    "mcp==2.3.0",
+    "mcp==2.4.0",
     "md2notionpage",
     "notion-client==2.7.0",
     "notion-to-md-py",
