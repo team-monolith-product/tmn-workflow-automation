@@ -6,6 +6,7 @@ from slack_sdk import WebClient
 from slack_sdk.errors import SlackApiError
 
 from scripts.sync_workevent_status import (
+    CLEARED_STATUS,
     KST,
     WorkStatus,
     build_status,
@@ -47,6 +48,22 @@ def event(kind="연차", first=21, last=21, status="APPROVED", hours=(None, None
         "status": status,
         "email": "A@test.com",
     }
+
+
+class FakeStore(dict):
+    """만료를 뺀 Redis 대역입니다."""
+
+    def set(self, key, value, exat):
+        self[key] = value
+
+    def delete(self, key):
+        self.pop(key, None)
+
+    def rename(self, source, target):
+        self[target] = self.pop(source)
+
+    def exists(self, key):
+        return key in self
 
 
 def member(user_id="A", **profile):
@@ -158,7 +175,65 @@ def test_existing_status_and_deactivated_users_are_left_alone():
         "c@test.com": {**member("C"), "deleted": True},
         "d@test.com": member("D"),
     }
-    assert select_targets(users, statuses) == [(free, vacation(at(22)))]
+    assert select_targets(FakeStore(), users, statuses) == [(free, vacation(at(22)))]
+
+
+def test_own_status_is_updated_kept_or_cleared():
+    store, status, changed = FakeStore(), vacation(at(24)), vacation(at(31))
+    assert run_sync(store, member(), status) == status.text
+    shown = member(status_text=status.text, status_emoji=status.emoji)
+    assert run_sync(store, shown, status) is None
+    assert run_sync(store, shown, changed) == changed.text
+    shown = member(status_text=changed.text, status_emoji=changed.emoji)
+    assert run_sync(store, shown, None) == ""
+    assert store == {}
+
+
+@pytest.mark.parametrize(
+    "profile",
+    [
+        {"status_text": "휴가"},
+        {"status_text": "12/23(수)까지 휴가"},
+        {"status_text": "", "status_emoji": ":palm_tree:"},
+    ],
+)
+def test_handwritten_status_is_never_changed_or_cleared(profile):
+    store = FakeStore()
+    assert run_sync(store, member(**profile), vacation(at(25))) is None
+    assert run_sync(store, member(**profile), None) is None
+
+
+@pytest.mark.parametrize("work", ["재택근무", "외근-간주(종일)"])
+def test_half_day_vacation_wins_over_full_day_work(work):
+    half = event("반차(오후)", hours=("13:00:00", "17:00:00"))
+    events = [event(work, 21, 22), half]
+    label = "재택" if work == "재택근무" else "외근"
+    texts = [
+        get_work_statuses(events, {}, at(21, hour))[EMAIL].text for hour in (10, 14, 17)
+    ]
+    full = f"12/22(화)까지 {label}"
+    assert texts == [full, "17:00까지 휴가", full]
+
+
+def test_timed_field_work_wins_over_full_day_remote_work():
+    half = event("외근-간주(오후)", hours=("13:00:00", "17:00:00"))
+    statuses = get_work_statuses([event("재택근무"), half], {}, at(21, 14))
+    assert statuses == {EMAIL: field_work(at(21, 17))}
+
+
+def test_full_day_vacation_wins_over_half_day_vacation():
+    half = event("반차(오후)", hours=("13:00:00", "17:00:00"))
+    statuses = get_work_statuses([event(), half], {}, at(21, 14))
+    assert statuses == {EMAIL: vacation(at(22))}
+
+
+def test_cleared_status_has_no_expiration():
+    client = Mock(spec_set=WebClient)
+    set_statuses(client, FakeStore(), [(member("A"), CLEARED_STATUS)])
+    client.users_profile_set.assert_called_once_with(
+        user="A",
+        profile={"status_text": "", "status_emoji": "", "status_expiration": 0},
+    )
 
 
 def failure(code: str) -> SlackApiError:
@@ -169,7 +244,9 @@ def test_status_is_set_with_expiration_and_admin_refusal_is_skipped():
     client = Mock(spec_set=WebClient)
     client.users_profile_set.side_effect = [failure("cannot_update_admin_user"), None]
     set_statuses(
-        client, [(member("A"), vacation(at(22))), (member("B"), field_work(at(22)))]
+        client,
+        FakeStore(),
+        [(member("A"), vacation(at(22))), (member("B"), field_work(at(22)))],
     )
     assert client.users_profile_set.call_args.kwargs == {
         "user": "B",
@@ -186,7 +263,9 @@ def test_other_failures_are_raised_after_trying_everyone():
     client.users_profile_set.side_effect = [failure("invalid_auth"), None]
     with pytest.raises(ExceptionGroup, match="근태 상태 변경 실패"):
         set_statuses(
-            client, [(member("A"), vacation(at(22))), (member("B"), field_work(at(22)))]
+            client,
+            FakeStore(),
+            [(member("A"), vacation(at(22))), (member("B"), field_work(at(22)))],
         )
     assert client.users_profile_set.call_count == 2
 
@@ -212,3 +291,52 @@ def test_separately_requested_vacation_days_are_joined(following, last_day):
         events.append(event("연차", 25, 25))
     statuses = get_work_statuses(events, {}, at(24, 9))
     assert statuses == {EMAIL: vacation(at(last_day + 1))}
+
+
+def run_sync(store, user, status):
+    """한 번 실행하고 슬랙에 쓴 문구를 돌려줍니다. 쓰지 않았으면 None 입니다."""
+    client = Mock(spec_set=WebClient)
+    users = {EMAIL: user}
+    targets = select_targets(store, users, {EMAIL: status} if status else {})
+    set_statuses(client, store, targets)
+    if not client.users_profile_set.called:
+        return None
+    return client.users_profile_set.call_args.kwargs["profile"]["status_text"]
+
+
+def test_status_removed_by_its_owner_is_not_set_again():
+    store, status = FakeStore(), vacation(at(24))
+    assert run_sync(store, member(), status) == status.text
+    assert run_sync(store, member(), status) is None
+    assert run_sync(store, member(), status) is None
+
+
+def test_different_status_is_set_after_removal_but_the_removed_one_stays_removed():
+    store = FakeStore()
+    remote = build_status(("재택", ":house:"), at(22))
+    half = vacation(at(21, 17))
+    assert run_sync(store, member(), remote) == remote.text
+    assert run_sync(store, member(), half) == half.text
+    store.delete("workflow_automation/workevent_status/shown/A")
+    assert run_sync(store, member(), remote) is None
+
+
+def test_status_returns_after_a_temporary_custom_status():
+    store, status = FakeStore(), vacation(at(24))
+    run_sync(store, member(), status)
+    assert run_sync(store, member(status_text="회의 중"), status) is None
+    assert run_sync(store, member(), status) == status.text
+
+
+def test_cancelled_vacation_can_be_requested_again():
+    store, status = FakeStore(), vacation(at(24))
+    run_sync(store, member(), status)
+    assert run_sync(store, member(status_text=status.text), None) == ""
+    assert run_sync(store, member(), status) == status.text
+
+
+def test_refused_status_is_not_recorded_as_shown():
+    client, store = Mock(spec_set=WebClient), FakeStore()
+    client.users_profile_set.side_effect = failure("cannot_update_admin_user")
+    set_statuses(client, store, [(member(), vacation(at(24)))])
+    assert store == {}

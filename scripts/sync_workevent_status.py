@@ -10,6 +10,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from typing import NamedTuple
 
 from dotenv import load_dotenv
+from redis import Redis
 from slack_sdk import WebClient
 from slack_sdk.errors import SlackApiError
 
@@ -37,12 +38,18 @@ STATUS_BY_KEYWORD = {
 LOOKAHEAD_DAYS = 30
 KOREAN_WEEKDAY = "월화수목금토일"
 PARTIAL_DAY_SUFFIXES = ("(오전)", "(오후)", "(시간)")
+SHOWN_KEY = "workflow_automation/workevent_status/shown"
+DISMISSED_KEY = "workflow_automation/workevent_status/dismissed"
+WORKING_TEXTS = {"외근", "재택", "휴일근로"}
 
 
 class WorkStatus(NamedTuple):
     text: str
     emoji: str
-    end: datetime
+    end: datetime | None
+
+
+CLEARED_STATUS = WorkStatus("", "", None)
 
 
 class WorkPeriod(NamedTuple):
@@ -65,16 +72,23 @@ def main() -> None:
     )["results"]
     kinds = {item["code"]: item["text"] for item in get_event_codes()}
     users = get_users_by_email(WebClient(token=os.environ["SLACK_BOT_TOKEN"]))
-    targets = select_targets(users, get_work_statuses(events, kinds, now))
+    statuses = get_work_statuses(events, kinds, now)
 
     if args.dry_run:
-        for user, status in targets:
-            print(
-                f"[dry-run] {user['real_name']}: {status.text}"
-                f" {status.end:%Y-%m-%d %H:%M}까지"
-            )
+        for email, user in users.items():
+            if status := statuses.get(email.casefold()):
+                before = user["profile"].get("status_text") or "(없음)"
+                print(f"[dry-run] {user['real_name']}: {before} -> {status.text}")
         return
-    set_statuses(WebClient(token=os.environ["SLACK_ADMIN_USER_TOKEN"]), targets)
+    with Redis.from_url(
+        os.environ.get("REDIS_URL", "redis://localhost:6379"),
+        password=os.environ.get("REDIS_PASSWORD", ""),
+        decode_responses=True,
+    ) as store:
+        targets = select_targets(store, users, statuses)
+        set_statuses(
+            WebClient(token=os.environ["SLACK_ADMIN_USER_TOKEN"]), store, targets
+        )
 
 
 def get_work_statuses(
@@ -96,9 +110,16 @@ def get_work_statuses(
     for email, own in periods.items():
         active = [period for period in own if period.start <= now < period.end]
         if active:
-            current = max(active, key=lambda period: period.end)
+            current = max(active, key=get_priority)
             statuses[email] = build_status(current.display, extend_end(current, own))
     return statuses
+
+
+def get_priority(period: WorkPeriod) -> tuple[bool, bool, datetime]:
+    """겹친 근태 중 보여줄 것을 고릅니다. 쉬는 일정, 시간이 정해진 근무, 늦게 끝나는 순입니다."""
+    is_working = period.display[0] in WORKING_TEXTS
+    is_partial = period.end.time() != time.min
+    return not is_working, is_working and is_partial, period.end
 
 
 def get_display(kind: str) -> tuple[str, str] | None:
@@ -149,19 +170,35 @@ def build_status(display: tuple[str, str], end: datetime) -> WorkStatus:
 
 
 def select_targets(
-    users: dict[str, dict], statuses: dict[str, WorkStatus]
+    store: Redis, users: dict[str, dict], statuses: dict[str, WorkStatus]
 ) -> list[tuple[dict, WorkStatus]]:
-    return [
-        (user, statuses[email.casefold()])
-        for email, user in users.items()
-        if email.casefold() in statuses
-        and not user.get("deleted")
-        and not user["profile"].get("status_text")
-        and not user["profile"].get("status_emoji")
-    ]
+    """상태를 새로 붙이거나 고치거나 지울 사람을 고릅니다.
+
+    붙인 문구는 끝나는 시각까지 Redis 에 남습니다. 지금 상태가 그 문구와 다르면
+    본인이 쓴 것이라 건드리지 않고, 비어 있으면 본인이 지운 것이라 다시 붙이지 않습니다.
+    """
+    targets = []
+    for email, user in users.items():
+        if user.get("deleted"):
+            continue
+        shown_key = f"{SHOWN_KEY}/{user['id']}"
+        dismissed_key = f"{DISMISSED_KEY}/{user['id']}"
+        shown = store.get(shown_key)
+        text = user["profile"].get("status_text") or ""
+        if (text or user["profile"].get("status_emoji")) and text != shown:
+            store.delete(shown_key)
+            continue
+        if shown and not text:
+            store.rename(shown_key, f"{dismissed_key}/{shown}")
+        status = statuses.get(email.casefold(), CLEARED_STATUS)
+        if status.text != text and not store.exists(f"{dismissed_key}/{status.text}"):
+            targets.append((user, status))
+    return targets
 
 
-def set_statuses(client: WebClient, targets: list[tuple[dict, WorkStatus]]) -> None:
+def set_statuses(
+    client: WebClient, store: Redis, targets: list[tuple[dict, WorkStatus]]
+) -> None:
     errors = []
     for user, status in targets:
         try:
@@ -170,7 +207,9 @@ def set_statuses(client: WebClient, targets: list[tuple[dict, WorkStatus]]) -> N
                 profile={
                     "status_text": status.text,
                     "status_emoji": status.emoji,
-                    "status_expiration": int(status.end.timestamp()),
+                    "status_expiration": (
+                        int(status.end.timestamp()) if status.end else 0
+                    ),
                 },
             )
         except SlackApiError as error:
@@ -178,6 +217,12 @@ def set_statuses(client: WebClient, targets: list[tuple[dict, WorkStatus]]) -> N
                 print(f"[근태 상태] 관리자 계정이라 변경 불가: {user['id']}")
             else:
                 errors.append(error)
+            continue
+        shown_key = f"{SHOWN_KEY}/{user['id']}"
+        if status.end:
+            store.set(shown_key, status.text, exat=int(status.end.timestamp()))
+        else:
+            store.delete(shown_key)
     if errors:
         raise ExceptionGroup("근태 상태 변경 실패", errors)
 
