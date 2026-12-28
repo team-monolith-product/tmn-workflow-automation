@@ -187,19 +187,12 @@ def sync_statuses(
 
 
 def main(*, dry_run: bool = False) -> None:
-    writer = None
-    if not dry_run:
-        token_file = os.getenv("SLACK_ROBOT_PROFILE_USER_TOKEN_FILE")
-        if not token_file:
-            print(
-                "SLACK_ROBOT_PROFILE_USER_TOKEN_FILE 미설정으로 근태 상태 동기화 생략"
-            )
-            return
-        token = Path(token_file).read_text(encoding="utf-8").strip()
-        if not token:
-            raise RuntimeError("Slack 프로필 토큰 파일이 비어 있습니다.")
-        writer = WebClient(token=token)
+    token = os.getenv("SLACK_ROBOT_PROFILE_USER_TOKEN", "").strip()
+    if not token and not dry_run:
+        print("SLACK_ROBOT_PROFILE_USER_TOKEN 미설정으로 근태 상태 동기화 생략")
+        return
     bot = WebClient(token=os.environ["SLACK_BOT_TOKEN"])
+    writer = None if dry_run else WebClient(token=token)
     with Redis.from_url(
         os.environ["REDIS_URL"],
         password=os.environ["REDIS_PASSWORD"],

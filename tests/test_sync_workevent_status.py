@@ -318,25 +318,23 @@ def test_global_failure_stops_job(ws, code, status):
 
 
 def test_missing_user_token_never_uses_bot_to_write(monkeypatch):
-    monkeypatch.delenv("SLACK_ROBOT_PROFILE_USER_TOKEN_FILE", raising=False)
+    monkeypatch.delenv("SLACK_ROBOT_PROFILE_USER_TOKEN", raising=False)
     monkeypatch.setattr(sync, "WebClient", Mock())
     sync.main()
     sync.WebClient.assert_not_called()
 
 
-def test_token_file_can_appear_and_rotate_between_runs(monkeypatch, tmp_path):
-    token = tmp_path / "token"
-    monkeypatch.setenv("SLACK_ROBOT_PROFILE_USER_TOKEN_FILE", str(token))
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_only_live_sync_uses_profile_token(monkeypatch, dry_run):
+    monkeypatch.setenv("SLACK_ROBOT_PROFILE_USER_TOKEN", "profile")
     for key in ("SLACK_BOT_TOKEN", "REDIS_URL", "REDIS_PASSWORD"):
         monkeypatch.setenv(key, "local")
     monkeypatch.setattr(sync, "Redis", MagicMock())
     monkeypatch.setattr(sync, "sync_statuses", Mock(return_value={}))
-    with pytest.raises(FileNotFoundError):
-        sync.main()
-    token.write_text("", encoding="utf-8")
-    with pytest.raises(RuntimeError, match="토큰"):
-        sync.main()
-    for val in ("first", "second"):
-        token.write_text(val + "\n", encoding="utf-8")
-        sync.main()
-        assert sync.sync_statuses.call_args.args[1].token == val
+    sync.main(dry_run=dry_run)
+    bot, writer = sync.sync_statuses.call_args.args[:2]
+    assert bot.token == "local"
+    if dry_run:
+        assert writer is None
+    else:
+        assert writer.token == "profile"
