@@ -464,7 +464,12 @@ def judge(job, repo) -> tuple[bool, str]:
     try:
         token = review_token(job["installation"], job["repository"], repo.visibility)
         result = review_repository(
-            job["repository"], job["pr"], job["base_sha"], job["head_sha"], token
+            job["repository"],
+            job["pr"],
+            job["base_sha"],
+            job["head_sha"],
+            token,
+            deploy=job["command"] == "deploy",
         )
         return result.verdict == "pass", result.summary
     except ReviewUnavailable as error:
@@ -504,6 +509,7 @@ def previous_verdict(repo, job, check) -> tuple[bool, str] | None:
             {**job, "current": check.id},
         ).fetchall()
     passed = None
+    check_name = DEPLOY_CHECK if job["command"] == "deploy" else CHECK
     history = (repo.get_check_run(row["check_id"]) for row in earlier)
     for prior in chain((check,), history):
         if (
@@ -515,6 +521,7 @@ def previous_verdict(repo, job, check) -> tuple[bool, str] | None:
             return False, prior.output.summary
         if (
             passed is None
+            and prior.name == check_name
             and prior.status == "completed"
             and prior.conclusion == "success"
             and prior.output.title == AI_PASS

@@ -171,6 +171,7 @@ def github_gate(monkeypatch):
 
     def create(**kwargs):
         check = Mock(id=len(checks) + 1, status=kwargs["status"])
+        check.name = kwargs["name"]
         check.external_id = kwargs.get("external_id")
         check.head_sha = kwargs["head_sha"]
         check.app.id = pr_self_review.DEPLOY_APP_ID
@@ -681,7 +682,9 @@ def test_push_during_review_cannot_publish_success_or_deploy(gate):
 
 @pytest.mark.parametrize("command", ["review", "deploy"])
 @pytest.mark.parametrize("verdict", ["pass", "hold", "unavailable"])
-def test_identical_change_reuses_result_across_requests(gate, command, verdict):
+def test_identical_change_keeps_holds_but_checks_each_approval_scope(
+    gate, command, verdict
+):
     gate.model.return_value.verdict = verdict
     request("review")
     assert pr_security.work_once()
@@ -700,7 +703,13 @@ def test_identical_change_reuses_result_across_requests(gate, command, verdict):
         while pr_security.work_once():
             pass
     assert gate.deploy.call_count == int(command == "deploy")
-    gate.model.assert_called_once()
+    if command == "deploy" and verdict == "pass":
+        assert [run.kwargs["deploy"] for run in gate.model.call_args_list] == [
+            False,
+            True,
+        ]
+    else:
+        gate.model.assert_called_once()
 
 
 @pytest.mark.parametrize("command", ["review", "deploy"])
@@ -710,7 +719,12 @@ def test_request_pins_current_head_and_uses_its_own_destination(gate, command):
     request(command)
     assert pr_security.work_once()
     gate.model.assert_called_once_with(
-        REPO, 5, target if command == "deploy" else BASE, HEAD, "read-only-token"
+        REPO,
+        5,
+        target if command == "deploy" else BASE,
+        HEAD,
+        "read-only-token",
+        deploy=command == "deploy",
     )
     if command == "review":
         gate.repo.get_branch.assert_not_called()
@@ -793,7 +807,7 @@ def test_rerequest_deploy_checks_identity_permission_and_pinned_pair(gate):
 
 
 def test_same_change_queued_during_review_uses_first_result(gate):
-    def concurrent_request(*args):
+    def concurrent_request(*args, **kwargs):
         request("deploy", 46)
         assert not pr_security.work_once()
         return gate.model.return_value
@@ -904,7 +918,7 @@ def test_old_button_never_requests_review_for_new_commit(gate):
     )
     assert pr_security.work_once()
     gate.model.assert_called_once_with(
-        REPO, 5, BASE, gate.pr.head.sha, "read-only-token"
+        REPO, 5, BASE, gate.pr.head.sha, "read-only-token", deploy=False
     )
 
 

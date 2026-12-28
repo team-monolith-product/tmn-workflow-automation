@@ -1,5 +1,6 @@
 import base64
 import json
+import subprocess
 from unittest.mock import Mock, call
 
 import pytest
@@ -21,17 +22,18 @@ def response(status=200, **body):
 
 
 @pytest.mark.parametrize(
-    ("verdict", "executed", "reported_head"),
+    ("verdict", "executed", "reported_head", "deploy"),
     [
-        ("pass", True, HEAD),
-        ("hold", True, HEAD),
-        ("unavailable", True, HEAD),
-        ("pass", False, HEAD),
-        ("pass", True, BASE),
+        ("pass", True, HEAD, False),
+        ("hold", True, HEAD, False),
+        ("unavailable", True, HEAD, False),
+        ("pass", False, HEAD, False),
+        ("pass", True, BASE, False),
+        ("pass", True, HEAD, True),
     ],
 )
 def test_review_uses_shell_and_scoped_credentials(
-    monkeypatch, verdict, executed, reported_head
+    monkeypatch, verdict, executed, reported_head, deploy
 ):
     summary = "The PR changes the authorization check."
     post = Mock(
@@ -84,12 +86,14 @@ def test_review_uses_shell_and_scoped_credentials(
     monkeypatch.setattr(security.requests, "delete", delete)
 
     if executed and reported_head == HEAD:
-        result = security.review_repository(REPOSITORY, 45, BASE, HEAD, TOKEN)
+        result = security.review_repository(
+            REPOSITORY, 45, BASE, HEAD, TOKEN, deploy=deploy
+        )
         assert result.verdict == verdict
         assert result.summary == summary
     else:
         with pytest.raises(security.ReviewUnavailable):
-            security.review_repository(REPOSITORY, 45, BASE, HEAD, TOKEN)
+            security.review_repository(REPOSITORY, 45, BASE, HEAD, TOKEN, deploy=deploy)
 
     vault, gh, git, session = post.call_args_list
     assert vault.args == (f"{security.OPENAI_API}/vaults",)
@@ -113,12 +117,24 @@ def test_review_uses_shell_and_scoped_credentials(
     assert TOKEN not in json.dumps(payload)
     assert payload["vault_ids"] == ["vault_review"]
     assert payload["agent"]["tools"] == []
+    commands = [{"command": security.GIT_SETUP}]
+    if deploy:
+        assert payload["agent"]["instructions"] == security.DEPLOY_INSTRUCTIONS
+        commands.append(
+            {
+                "command": security.deployment_git_setup(
+                    f"https://github.com/{REPOSITORY}.git", 45, BASE, HEAD
+                ),
+            }
+        )
+    else:
+        assert payload["agent"]["instructions"] == security.INSTRUCTIONS
     assert payload["environment"] == {
         "type": "openai_hosted",
         "container_size": "small",
         "network": {"access": "enabled"},
         "packages": {"system": ["gh"]},
-        "setup_commands": [{"command": security.GIT_SETUP}],
+        "setup_commands": commands,
     }
     assert json.loads(payload["input"]) == {
         "pull_request": f"https://github.com/{REPOSITORY}/pull/45",
@@ -129,6 +145,63 @@ def test_review_uses_shell_and_scoped_credentials(
         call(SESSION, headers=session.kwargs["headers"], timeout=30),
         call(VAULT, headers=session.kwargs["headers"], timeout=30),
     ]
+
+
+@pytest.mark.parametrize("scenario", ["diverged", "conflict", "head_changed"])
+def test_deploy_patch_matches_the_merge_against_develop(
+    tmp_path, monkeypatch, scenario
+):
+    origin = tmp_path / "origin"
+    origin.mkdir()
+
+    def git(*args):
+        return subprocess.run(
+            ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", *args],
+            cwd=origin,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+
+    git("init", "--initial-branch=main")
+    (origin / "fixture.py").write_text("fixture = 'initial'\n")
+    git("add", ".")
+    git("commit", "-m", "Initial")
+
+    git("switch", "-c", "develop")
+    (origin / "store_review.py").write_text("store_review_guard = True\n")
+    if scenario == "conflict":
+        (origin / "fixture.py").write_text("fixture = 'develop'\n")
+    git("add", ".")
+    git("commit", "-m", "DEV-only change")
+    base = git("rev-parse", "HEAD")
+
+    git("switch", "-c", "feature", "main")
+    (origin / "fixture.py").write_text("fixture = 'e2e'\n")
+    git("commit", "-am", "E2E fixture change")
+    head = git("rev-parse", "HEAD")
+    git(
+        "update-ref",
+        "refs/pull/45/head",
+        "main" if scenario == "head_changed" else head,
+    )
+    review_dir = tmp_path / "deploy review"
+    monkeypatch.setattr(security, "DEPLOY_REVIEW_DIR", str(review_dir))
+
+    command = security.deployment_git_setup(str(origin), 45, base, head)
+    result = subprocess.run(
+        ["sh", "-c", command], capture_output=True, text=True, check=False
+    )
+    patch = review_dir / "deploy.patch"
+
+    if scenario == "diverged":
+        assert result.returncode == 0, result.stderr
+        git("switch", "develop")
+        git("merge", "--no-ff", "--no-edit", head)
+        assert patch.read_text().strip() == git("diff", base, "HEAD")
+    else:
+        assert result.returncode != 0
+        assert not patch.exists()
 
 
 def test_session_creation_rejection_removes_vault(monkeypatch):
