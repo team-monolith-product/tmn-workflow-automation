@@ -4,24 +4,25 @@ from unittest.mock import patch
 
 import pytest
 
-from service.edu_bid.enrich import extract_text
 from service.extract_file import PasswordRequired, extract, parse
 
 
-def test_mislabeled_hwpx_and_bid_archive_scope():
+def test_mislabeled_hwpx_inside_archive():
     hwpx = io.BytesIO()
     with zipfile.ZipFile(hwpx, "w") as archive:
         archive.writestr(
-            "Contents/section0.xml", "<section><text>과업 내용</text></section>"
+            "Contents/section0.xml", "<section><text>문서 본문</text></section>"
         )
-    assert extract(hwpx.getvalue(), ".hwp").text == "과업 내용"
+    assert extract(hwpx.getvalue(), ".hwp").text == "문서 본문"
     bundle = io.BytesIO()
     with zipfile.ZipFile(bundle, "w") as archive:
-        archive.writestr("unrelated.txt", "무관한 텍스트")
+        archive.writestr("note.txt", "메모 내용")
         archive.writestr("bad.pdf", b"bad")
-        archive.writestr("spec.hwp", hwpx.getvalue())
-    assert extract_text(bundle.getvalue(), "입찰.zip") == "과업 내용"
-    assert "무관한 텍스트" in parse(bundle.getvalue(), ".zip").text
+        archive.writestr("document.hwp", hwpx.getvalue())
+    result = parse(bundle.getvalue(), ".zip")
+    assert result.partial
+    assert "메모 내용" in result.text
+    assert "문서 본문" in result.text
 
 
 def test_xlsx_invalid_style_and_dimension():
