@@ -182,6 +182,13 @@ scheduled_jobs:
       day_of_week: mon-fri
     business_day_only: true
 
+  - name: sync_workevent_status
+    module: scripts.sync_workevent_status
+    function: main
+    cron:
+      minute: "*/5"
+    business_day_only: false
+
   - name: notify_upcoming_workevent
     module: scripts.notify_upcoming_workevent
     function: main
