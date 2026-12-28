@@ -36,7 +36,7 @@ async def ask(monkeypatch):
 
     async def run(thread, response, instructions=""):
         model = Model(responses=[AIMessage(content=response)])
-        monkeypatch.setattr(common, "ChatOpenAI", lambda **kwargs: model)
+        monkeypatch.setattr(common, "chat_model", lambda: model)
         await common.answer(thread, "U1", "보내줘", say, client, [], instructions)
         return prompts.pop(), chunks
 

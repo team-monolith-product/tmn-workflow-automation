@@ -17,7 +17,6 @@ from dotenv import load_dotenv
 from langchain.agents import create_agent
 from langchain_core.documents import Document
 from langchain_core.tools import tool
-from langchain_openai import ChatOpenAI
 from langchain_tavily import TavilySearch
 from md2notionpage.core import parse_md
 from notion_client import APIResponseError
@@ -26,7 +25,7 @@ from pydantic import AfterValidator, BaseModel, Field, create_model
 from requests.exceptions import ConnectionError, Timeout
 
 from service.knowledge.notion import fetch_user_emails
-from service.llm import RESPONSES_OUTPUT_VERSION, SLACK_AGENT_MODEL
+from service.llm import chat_model
 from service.notion_markdown import page_to_markdown
 from service.notion_transport import get_notion_client
 from service.slack import SlackThread, is_slack_hosted_file, slack_users_list
@@ -653,11 +652,7 @@ async def run_slack_agent(
     *,
     recursion_limit: int,
 ) -> None:
-    model = ChatOpenAI(
-        model=SLACK_AGENT_MODEL,
-        output_version=RESPONSES_OUTPUT_VERSION,
-    )
-    agent = create_agent(model, tools, system_prompt=system_prompt)
+    agent = create_agent(chat_model(), tools, system_prompt=system_prompt)
     status = ToolStatusHandler(
         say=say, thread_ts=thread_ts, slack_client=client, channel=channel
     )

@@ -22,7 +22,6 @@ import time
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 
-from langchain_openai import ChatOpenAI
 from notion_client.errors import HTTPResponseError, RequestTimeoutError
 from notion_client.helpers import collect_paginated_api
 from slack_sdk.web.async_client import AsyncWebClient
@@ -72,7 +71,7 @@ from service.hackathon_inquiry import (
     summary_notion_url,
     summary_org,
 )
-from service.llm import DEFAULT_MODEL
+from service.llm import chat_model
 from service.notion_transport import get_notion_client
 
 # 이 시각 이전 제출은 사람이 이미 처리했다. 배포 직후 지난 글에 일제히 답하지 않도록.
@@ -532,8 +531,8 @@ def _write_consult_page(
 
 async def extract_consult(comment_text: str, comment_date: date) -> ConsultExtract:
     """상담 댓글에서 노션에 쓸 값을 뽑습니다."""
-    llm = ChatOpenAI(model=DEFAULT_MODEL).with_structured_output(ConsultExtract)
-    return await llm.ainvoke(
+    extractor = chat_model().with_structured_output(ConsultExtract)
+    return await extractor.ainvoke(
         [
             {"role": "system", "content": EXTRACT_SYSTEM_PROMPT},
             {"role": "user", "content": extract_prompt(comment_text, comment_date)},
