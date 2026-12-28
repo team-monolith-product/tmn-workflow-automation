@@ -20,6 +20,8 @@ from api.wantedspace import get_workevent
 from service.slack import get_users_by_email
 
 KST = timezone(timedelta(hours=9))
+PER_USER_ERRORS = {"cannot_update_admin_user", "not_allowed", "user_not_found"}
+UNCERTAIN_WRITES = {"internal_error", "fatal_error", "partial_profile_set_failed"}
 
 
 class Status(TypedDict):
@@ -33,18 +35,18 @@ EMPTY = Status(status_text="", status_emoji="", status_expiration=0)
 
 def active_statuses(events: list[dict], now: datetime) -> dict[str, Status]:
     today = now.date().isoformat()
-    active: dict[str, Status] = {}
+    active: dict[str, tuple[bool, int]] = {}
     for event in events:
         if event["status"] not in {"APPROVED", "INFORMED"} or not event.get("email"):
             continue
         code = event["wk_event"]
         if code.startswith("WNS_OUT_"):
-            text, emoji = "외근 중", ":briefcase:"
+            leave = False
         elif (
             code.startswith(("WNS_VACATION_", "WNS_PUBLIC_", "WNS_HEALTH_", "WNS_SP_"))
             and code != "WNS_SP_ABSENCE_UNPAID"
         ):
-            text, emoji = "휴가 중", ":palm_tree:"
+            leave = True
         else:
             continue
         if not event["wk_start_date"] <= today <= event["wk_end_date"]:
@@ -58,16 +60,94 @@ def active_statuses(events: list[dict], now: datetime) -> dict[str, Status]:
         if not start <= now < end:
             continue
         email = event["email"].strip().casefold()
-        status = Status(
-            status_text=text, status_emoji=emoji, status_expiration=int(end.timestamp())
+        candidate = leave, int(end.timestamp())
+        if email not in active or candidate > active[email]:
+            active[email] = candidate
+    return {
+        email: Status(
+            status_text="휴가 중" if leave else "외근 중",
+            status_emoji=":palm_tree:" if leave else ":briefcase:",
+            status_expiration=expiration,
         )
-        if email not in active or priority(status) > priority(active[email]):
-            active[email] = status
-    return active
+        for email, (leave, expiration) in active.items()
+    }
 
 
-def priority(status: Status) -> tuple[bool, int]:
-    return status["status_text"] == "휴가 중", status["status_expiration"]
+def status_key(user: str) -> str:
+    return f"workevent:status:{user}"
+
+
+def profile_status(profile: dict) -> Status | None:
+    if any(profile.get(field) is None for field in EMPTY):
+        return None
+    return Status(
+        status_text=profile["status_text"],
+        status_emoji=profile["status_emoji"],
+        status_expiration=profile["status_expiration"],
+    )
+
+
+def remember(store: Redis, user: str, *statuses: Status) -> None:
+    key = status_key(user)
+    owned = [status for status in statuses if status != EMPTY]
+    if owned:
+        store.set(
+            key, json.dumps(owned), exat=max(s["status_expiration"] for s in owned)
+        )
+    else:
+        store.delete(key)
+
+
+def write_status(
+    writer: WebClient,
+    store: Redis,
+    user: str,
+    current: Status,
+    desired: Status,
+) -> None:
+    if desired != EMPTY:
+        remember(store, user, current, desired)
+    try:
+        writer.users_profile_set(user=user, profile=desired)
+    except SlackApiError as exc:
+        if (
+            desired != EMPTY
+            and exc.response.status_code < 500
+            and exc.response["error"] not in UNCERTAIN_WRITES
+        ):
+            remember(store, user, current)
+        raise
+    if current != EMPTY:
+        remember(store, user, desired)
+
+
+def sync_member(
+    bot: WebClient,
+    writer: WebClient | None,
+    store: Redis,
+    member: dict,
+    desired: Status,
+    owned: list[Status],
+) -> str | None:
+    user = member["id"]
+    current = profile_status(member["profile"])
+    if current == desired and owned == [desired]:
+        return None
+    if owned or current is None or current == EMPTY:
+        current = profile_status(bot.users_info(user=user)["user"]["profile"])
+    if current is None:
+        return "incomplete"
+    if current != EMPTY and current not in owned:
+        if owned and writer is not None:
+            store.delete(status_key(user))
+        return "preserved"
+    if current == desired:
+        if writer is not None and owned != [current]:
+            remember(store, user, current)
+        return None
+    if writer is not None:
+        write_status(writer, store, user, current, desired)
+    return desired["status_text"] or "cleared"
 
 
 def sync_statuses(
@@ -79,45 +159,47 @@ def sync_statuses(
         raise RuntimeError(f"근태 조회 실패 ({type(exc).__name__})") from None
     active = active_statuses(events, now)
     counts: Counter[str] = Counter()
-    for email, member in get_users_by_email(bot).items():
-        if member.get("deleted") or member.get("is_bot"):
-            continue
-        user = member["id"]
+    members = [
+        (email, member)
+        for email, member in get_users_by_email(bot).items()
+        if not member.get("deleted") and not member.get("is_bot")
+    ]
+    keys = [status_key(member["id"]) for _, member in members]
+    records = store.mget(keys) if keys else []
+    for (email, member), saved in zip(members, records, strict=True):
         desired = active.pop(email.casefold(), EMPTY)
-        key = f"workevent:status:{user}"
-        saved = store.get(key)
-        previous = json.loads(saved) if saved else EMPTY
-        if desired == previous:
+        if desired == EMPTY and not saved:
             continue
+        owned = json.loads(saved) if saved else []
         try:
-            profile = bot.users_info(user=user)["user"]["profile"]
-            if {field: profile[field] for field in EMPTY} != previous:
-                counts["preserved"] += 1
-                continue
-            if writer is not None:
-                writer.users_profile_set(user=user, profile=desired)
-                if desired == EMPTY:
-                    store.delete(key)
-                else:
-                    store.set(
-                        key, json.dumps(desired), exat=desired["status_expiration"]
-                    )
-            counts[desired["status_text"] or "cleared"] += 1
+            result = sync_member(bot, writer, store, member, desired, owned)
         except SlackApiError as exc:
-            if exc.response.status_code == 429:
+            if (
+                exc.response.status_code != 200
+                or exc.response["error"] not in PER_USER_ERRORS
+            ):
                 raise
-            counts[f"error:{exc.response['error']}"] += 1
+            result = f"error:{exc.response['error']}"
+        if result:
+            counts[result] += 1
     counts["unmatched"] = len(active)
     return counts
 
 
 def main(*, dry_run: bool = False) -> None:
-    token = os.getenv("SLACK_ROBOT_PROFILE_USER_TOKEN")
-    if not dry_run and not token:
-        print("SLACK_ROBOT_PROFILE_USER_TOKEN 미설정으로 근태 상태 동기화 생략")
-        return
+    writer = None
+    if not dry_run:
+        token_file = os.getenv("SLACK_ROBOT_PROFILE_USER_TOKEN_FILE")
+        if not token_file:
+            print(
+                "SLACK_ROBOT_PROFILE_USER_TOKEN_FILE 미설정으로 근태 상태 동기화 생략"
+            )
+            return
+        token = Path(token_file).read_text(encoding="utf-8").strip()
+        if not token:
+            raise RuntimeError("Slack 프로필 토큰 파일이 비어 있습니다.")
+        writer = WebClient(token=token)
     bot = WebClient(token=os.environ["SLACK_BOT_TOKEN"])
-    writer = None if dry_run else WebClient(token=token)
     with Redis.from_url(
         os.environ["REDIS_URL"],
         password=os.environ["REDIS_PASSWORD"],
