@@ -11,8 +11,6 @@ from pathlib import Path
 
 import yaml
 
-from service.llm import DEFAULT_MODEL
-
 # --- Notion DB ---
 
 
@@ -114,33 +112,6 @@ class TaskAlertsConfig:
     pipelines: list[TaskAlertPipeline]
 
 
-# --- 교육 외주 입찰공고 크롤러 ---
-
-
-@dataclass(frozen=True)
-class BidTrackConfig:
-    """입찰 트랙(팀별 파이프라인) 설정.
-
-    수집·게이트·트리아지는 트랙이 공유하고, 사업유형으로 분기해 트랙별 지식(전략·
-    점수정책)으로 평가한 뒤 트랙 채널로 보고한다. key 는 knowledge/edu_bid/tracks/<key>.yaml
-    의 점수정책 파일명과 일치해야 한다.
-    """
-
-    key: str  # 점수정책 파일·지식 식별자 (예: dev/content/edu)
-    name: str  # 보고 헤더에 쓰는 한글 트랙명
-    channel_id: str  # 보고 슬랙 채널
-    work_types: list[str]  # 이 트랙이 맡는 사업유형 (work_types.yaml 의 유형명)
-
-
-@dataclass(frozen=True)
-class EducationBidCrawlerConfig:
-    """나라장터 교육 외주 입찰공고 수집·평가 설정"""
-
-    tracks: list[BidTrackConfig]
-    model: str = DEFAULT_MODEL
-    batch_size: int = 20
-
-
 # --- 스케줄 작업 ---
 
 
@@ -167,7 +138,6 @@ class AppConfig:
     squad_overrides: dict[str, Squad]
     scrum: ScrumConfig
     task_alerts: TaskAlertsConfig
-    education_bid_crawler: EducationBidCrawlerConfig | None = None
     scheduled_jobs: list[ScheduledJobConfig] = field(default_factory=list)
     sms_projects: dict[str, str] = field(default_factory=dict)
 
@@ -283,24 +253,6 @@ def _parse_config(raw: dict) -> AppConfig:
         )
     task_alerts = TaskAlertsConfig(pipelines=pipelines)
 
-    # Education bid crawler
-    ebc_raw = raw.get("education_bid_crawler")
-    education_bid_crawler = None
-    if ebc_raw:
-        education_bid_crawler = EducationBidCrawlerConfig(
-            tracks=[
-                BidTrackConfig(
-                    key=t["key"],
-                    name=t["name"],
-                    channel_id=t["channel_id"],
-                    work_types=t["work_types"],
-                )
-                for t in ebc_raw["tracks"]
-            ],
-            model=ebc_raw.get("model", DEFAULT_MODEL),
-            batch_size=ebc_raw.get("batch_size", 20),
-        )
-
     # Scheduled jobs
     scheduled_jobs = [
         ScheduledJobConfig(
@@ -319,7 +271,6 @@ def _parse_config(raw: dict) -> AppConfig:
         squad_overrides=squad_overrides,
         scrum=scrum,
         task_alerts=task_alerts,
-        education_bid_crawler=education_bid_crawler,
         scheduled_jobs=scheduled_jobs,
         sms_projects=raw.get("sms_projects") or {},
     )

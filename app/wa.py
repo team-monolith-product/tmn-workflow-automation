@@ -14,7 +14,6 @@ _JOBS = {
     "notify_worktime_left": ("nwl", "잔여 근무시간 계산"),
     "post_scrum_message": ("psm", "스크럼 메시지 발송"),
     "schedule_scrum_mention": ("ssm", "스크럼 멘션 발송"),
-    "crawl_education_bids": ("ceb", "교육 외주 입찰공고 수집·평가"),
     "reset_develop": ("rd", "develop 을 main 으로 초기화"),
 }
 _COMMANDS = {

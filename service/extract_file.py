@@ -175,13 +175,10 @@ def parse(
     *,
     folder: Path | None = None,
     start: int = 0,
-    members: frozenset[str] | None = None,
 ) -> Extraction:
     if len(data) > MAX_BYTES:
         raise OverflowError
     args = [str(folder), str(start)] if folder is not None else []
-    if members is not None:
-        args = [",".join(sorted(members))]
     with _parse_slots:
         result = subprocess.run(
             [sys.executable, "-m", "service.extract_file", suffix, *args],
@@ -214,7 +211,7 @@ def clean_hwp(text: str) -> str:
     return re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", " ", text).strip()
 
 
-def _archive(archive: zipfile.ZipFile, members: frozenset[str] | None) -> Extraction:
+def _archive(archive: zipfile.ZipFile) -> Extraction:
     parts = []
     size = 0
     partial = False
@@ -228,12 +225,8 @@ def _archive(archive: zipfile.ZipFile, members: frozenset[str] | None) -> Extrac
         ):
             continue
         ext = Path(name).suffix.lower()
-        if members is not None:
-            if ext not in members:
-                continue
-        else:
-            parts.append(name)
-            size += len(name) + 1
+        parts.append(name)
+        size += len(name) + 1
         if size > MAX_CHARS + 1:
             break
         if ext not in ARCHIVE_MEMBERS or info.file_size > MAX_BYTES:
@@ -288,9 +281,7 @@ def _hwp(content: bytes) -> str:
         return clean_hwp("\n".join(read_section(ole, i, compressed) for i in sections))
 
 
-def extract(
-    content: bytes, suffix: str, members: frozenset[str] | None = None
-) -> Extraction:
+def extract(content: bytes, suffix: str) -> Extraction:
     suffix = file_format(content, suffix)
     if suffix in OFFICE and content.startswith(b"\xd0\xcf\x11\xe0"):
         from olefile import OleFileIO
@@ -312,7 +303,7 @@ def extract(
         with zipfile.ZipFile(io.BytesIO(content)) as archive:
             _check_archive(archive)
             if suffix == ".zip":
-                return _archive(archive, members)
+                return _archive(archive)
     if suffix in OFFICE:
         return Extraction(_office(content, suffix))
     if suffix == ".hwp":
@@ -409,9 +400,8 @@ if __name__ == "__main__":
     os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
     data = sys.stdin.buffer.read(MAX_BYTES + 1)
     try:
-        if len(sys.argv) <= 3:
-            members = frozenset(sys.argv[2].split(",")) if len(sys.argv) == 3 else None
-            native = extract(data, sys.argv[1], members)
+        if len(sys.argv) == 2:
+            native = extract(data, sys.argv[1])
             result = Extraction(
                 native.text.replace("\x00", " ")[: MAX_CHARS + 1],
                 partial=native.partial,
