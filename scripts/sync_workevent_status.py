@@ -112,9 +112,9 @@ def sync_statuses(
 
 
 def main(*, dry_run: bool = False) -> None:
-    token = os.getenv("SLACK_PROFILE_USER_TOKEN")
+    token = os.getenv("SLACK_ROBOT_PROFILE_USER_TOKEN")
     if not dry_run and not token:
-        print("SLACK_PROFILE_USER_TOKEN 미설정으로 근태 상태 동기화 생략")
+        print("SLACK_ROBOT_PROFILE_USER_TOKEN 미설정으로 근태 상태 동기화 생략")
         return
     bot = WebClient(token=os.environ["SLACK_BOT_TOKEN"])
     writer = None if dry_run else WebClient(token=token)

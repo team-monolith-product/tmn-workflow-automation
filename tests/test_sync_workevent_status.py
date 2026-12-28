@@ -174,7 +174,7 @@ def test_permission_failure_does_not_block_other_users_or_claim_ownership(client
 
 
 def test_missing_user_token_never_uses_bot_to_write(monkeypatch):
-    monkeypatch.delenv("SLACK_PROFILE_USER_TOKEN", raising=False)
+    monkeypatch.delenv("SLACK_ROBOT_PROFILE_USER_TOKEN", raising=False)
     monkeypatch.setattr(sync, "WebClient", Mock())
     sync.main()
     sync.WebClient.assert_not_called()
