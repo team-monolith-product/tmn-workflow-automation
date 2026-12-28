@@ -5,6 +5,7 @@
 """
 
 DEFAULT_MODEL = "gpt-5.6-terra"
+SLACK_AGENT_MODEL = "gpt-6.3-astra"
 
 # 도구를 붙인 ChatOpenAI는 output_version에 이 값을 줘야 합니다. 주지 않으면
 # chat/completions로 나가는데, 그 경로는 추론 모델에 함수 도구를 붙이는 것을

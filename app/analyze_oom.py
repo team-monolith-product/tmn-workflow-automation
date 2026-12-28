@@ -97,7 +97,6 @@ async def analyze_oom_alert(slack_client, body, say):
             f"{system_prompt}\n\n오늘 날짜: {today_str}",
             question,
             recursion_limit=50,
-            temperature=0,
         )
     except Exception as e:
         await say(

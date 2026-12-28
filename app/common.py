@@ -26,7 +26,7 @@ from pydantic import AfterValidator, BaseModel, Field, create_model
 from requests.exceptions import ConnectionError, Timeout
 
 from service.knowledge.notion import fetch_user_emails
-from service.llm import DEFAULT_MODEL, RESPONSES_OUTPUT_VERSION
+from service.llm import RESPONSES_OUTPUT_VERSION, SLACK_AGENT_MODEL
 from service.notion_markdown import page_to_markdown
 from service.notion_transport import get_notion_client
 from service.slack import SlackThread, is_slack_hosted_file, slack_users_list
@@ -652,12 +652,10 @@ async def run_slack_agent(
     question: str,
     *,
     recursion_limit: int,
-    temperature: float | None = None,
 ) -> None:
     model = ChatOpenAI(
-        model=DEFAULT_MODEL,
+        model=SLACK_AGENT_MODEL,
         output_version=RESPONSES_OUTPUT_VERSION,
-        temperature=temperature,
     )
     agent = create_agent(model, tools, system_prompt=system_prompt)
     status = ToolStatusHandler(

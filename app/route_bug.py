@@ -30,7 +30,7 @@ from service.knowledge.query import (
     QUERY_TOOL_DESCRIPTION,
     run_query,
 )
-from service.llm import DEFAULT_MODEL, RESPONSES_OUTPUT_VERSION
+from service.llm import RESPONSES_OUTPUT_VERSION, SLACK_AGENT_MODEL
 from service.slack import get_users_by_email_async
 from service.teams import PRODUCT_USERGROUP_IDS, TEAM_USERGROUP_IDS
 from service.worktime import get_working_emails
@@ -146,7 +146,7 @@ async def extract_team_and_priority_from_report_text(
 ) -> tuple[Literal["ie", "fe", "be"], Literal["보통", "높음", "긴급"]]:
     """버그 신고 메시지 내용을 분석하여 관련 직군/우선순위 반환"""
     agent = create_agent(
-        ChatOpenAI(model=DEFAULT_MODEL, output_version=RESPONSES_OUTPUT_VERSION),
+        ChatOpenAI(model=SLACK_AGENT_MODEL, output_version=RESPONSES_OUTPUT_VERSION),
         [query_knowledge],
         system_prompt=EXTRACT_SYSTEM_PROMPT,
         response_format=TeamAndPriority,
