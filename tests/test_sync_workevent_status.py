@@ -27,7 +27,7 @@ OUT = {
 AWAY = {
     "status_text": "자리비움 중",
     "status_emoji": ":coffee:",
-    "status_expiration": int(datetime(2026, 12, 29, tzinfo=sync.KST).timestamp()),
+    "status_expiration": 0,
 }
 OFF = dict(AWAY, status_text="퇴근", status_emoji=":house:")
 STOP = ":relaxed:*{}* *`자리비움중`* 입니다 (업무시작: `/wns in`)"
@@ -46,15 +46,19 @@ def presence(template, name="홍길동"):
 
 
 @pytest.mark.parametrize(
-    "code",
+    ("code", "text"),
     [
-        "WNS_VACATION_ALTER_TIME",
-        "WNS_SP_DEATH_PARENT",
-        "WNS_HEALTH_HOSPITAL",
-        "WNS_PUBLIC_RESERVE_AM",
+        ("WNS_VACATION_FULL", "휴가 중"),
+        ("WNS_VACATION_ALTER_TIME", "휴가 중"),
+        ("WNS_SP_DEATH_PARENT", "휴가 중"),
+        ("WNS_HEALTH_HOSPITAL", "휴가 중"),
+        ("WNS_PUBLIC_RESERVE_AM", "오전 휴가 중"),
+        ("WNS_VACATION_PM", "오후 휴가 중"),
     ],
 )
-def test_leave_hides_reason_and_takes_precedence_only_during_registered_time(code):
+def test_leave_hides_reason_and_takes_precedence_only_during_registered_time(
+    code, text
+):
     leave = dict(
         EVENT,
         wk_event=code,
@@ -67,7 +71,7 @@ def test_leave_hides_reason_and_takes_precedence_only_during_registered_time(cod
         assert sync.active_statuses(events, NOW.replace(hour=9)) == {EMAIL: OUT}
         assert sync.active_statuses(events, NOW) == {
             EMAIL: {
-                "status_text": "휴가 중",
+                "status_text": text,
                 "status_emoji": ":palm_tree:",
                 "status_expiration": int(end.timestamp()),
             }
@@ -125,9 +129,9 @@ class Workspace:
     def set_profile(self, user, profile):
         self.profiles[user].update(profile)
 
-    def run(self, *, dry_run=False):
+    def run(self, *, dry_run=False, now=NOW):
         return sync.sync_statuses(
-            self.bot, None if dry_run else self.writer, self.store, NOW
+            self.bot, None if dry_run else self.writer, self.store, now
         )
 
 
@@ -430,9 +434,22 @@ def test_away_overrides_field_work_then_restores_it(ws):
 
 
 def test_leave_takes_precedence_over_away(ws):
-    ws.events[0]["wk_event"] = "WNS_VACATION_FULL"
+    ws.events[0]["wk_event"] = "WNS_VACATION_PM"
     ws.presence.append(presence(STOP))
-    assert ws.run()["휴가 중"] == 1
+    assert ws.run()["오후 휴가 중"] == 1
+
+
+@pytest.mark.parametrize("template", [STOP, CLOCK_OUT])
+def test_presence_has_no_end_time_and_clears_after_midnight(ws, template):
+    ws.run()
+    ws.presence.append(presence(template))
+    ws.run()
+    assert ws.profiles["U1"]["status_expiration"] == 0
+    assert ws.store.set.call_args.kwargs["exat"] is None
+    ws.events.clear()
+    ws.presence.clear()
+    assert ws.run(now=datetime(2026, 12, 29, tzinfo=sync.KST))["cleared"] == 1
+    assert not ws.records
 
 
 def test_away_preserves_personal_status(ws):

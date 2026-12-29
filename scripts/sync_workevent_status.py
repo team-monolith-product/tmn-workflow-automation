@@ -7,7 +7,7 @@ import argparse
 import json
 import os
 from collections import Counter
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import datetime, time, timedelta, timezone
 from threading import Lock
 from typing import TypedDict
 
@@ -29,7 +29,7 @@ PRESENCE_STATUSES = {
     OFF: ("퇴근", ":house:"),
 }
 PRESENCE_TEXTS = {text for text, _ in PRESENCE_STATUSES.values()}
-LEAVE_TEXT = "휴가 중"
+LEAVE_EMOJI = ":palm_tree:"
 SYNC_LOCK = Lock()
 
 
@@ -42,20 +42,28 @@ class Status(TypedDict):
 EMPTY = Status(status_text="", status_emoji="", status_expiration=0)
 
 
+def leave_text(code: str) -> str:
+    if code.endswith("_AM"):
+        return "오전 휴가 중"
+    if code.endswith("_PM"):
+        return "오후 휴가 중"
+    return "휴가 중"
+
+
 def active_statuses(events: list[dict], now: datetime) -> dict[str, Status]:
     today = now.date().isoformat()
-    active: dict[str, tuple[bool, int]] = {}
+    active: dict[str, tuple[bool, int, str]] = {}
     for event in events:
         if event["status"] not in {"APPROVED", "INFORMED"} or not event.get("email"):
             continue
         code = event["wk_event"]
         if code.startswith("WNS_OUT_"):
-            leave = False
+            leave, text = False, "외근 중"
         elif (
             code.startswith(("WNS_VACATION_", "WNS_PUBLIC_", "WNS_HEALTH_", "WNS_SP_"))
             and code != "WNS_SP_ABSENCE_UNPAID"
         ):
-            leave = True
+            leave, text = True, leave_text(code)
         else:
             continue
         if not event["wk_start_date"] <= today <= event["wk_end_date"]:
@@ -69,31 +77,26 @@ def active_statuses(events: list[dict], now: datetime) -> dict[str, Status]:
         if not start <= now < end:
             continue
         email = event["email"].strip().casefold()
-        candidate = leave, int(end.timestamp())
+        candidate = leave, int(end.timestamp()), text
         if email not in active or candidate > active[email]:
             active[email] = candidate
     return {
         email: Status(
-            status_text=LEAVE_TEXT if leave else "외근 중",
-            status_emoji=":palm_tree:" if leave else ":briefcase:",
+            status_text=text,
+            status_emoji=LEAVE_EMOJI if leave else ":briefcase:",
             status_expiration=expiration,
         )
-        for email, (leave, expiration) in active.items()
+        for email, (leave, expiration, text) in active.items()
     }
 
 
-def add_presence(
-    active: dict[str, Status], states: dict[str, str], today: date
-) -> None:
-    midnight = datetime.combine(today + timedelta(days=1), time(), KST)
+def add_presence(active: dict[str, Status], states: dict[str, str]) -> None:
     for email, state in states.items():
-        if email in active and active[email]["status_text"] == LEAVE_TEXT:
+        if email in active and active[email]["status_emoji"] == LEAVE_EMOJI:
             continue
         text, emoji = PRESENCE_STATUSES[state]
         active[email] = Status(
-            status_text=text,
-            status_emoji=emoji,
-            status_expiration=int(midnight.timestamp()),
+            status_text=text, status_emoji=emoji, status_expiration=0
         )
 
 
@@ -115,8 +118,9 @@ def remember(store: Redis, user: str, *statuses: Status) -> None:
     key = status_key(user)
     owned = [status for status in statuses if status != EMPTY]
     if owned:
+        expirations = [status["status_expiration"] for status in owned]
         store.set(
-            key, json.dumps(owned), exat=max(s["status_expiration"] for s in owned)
+            key, json.dumps(owned), exat=max(expirations) if all(expirations) else None
         )
     else:
         store.delete(key)
@@ -185,7 +189,7 @@ def sync_statuses(
     active = active_statuses(events, now)
     presence_error = None
     try:
-        add_presence(active, get_states_by_email(bot, today), today)
+        add_presence(active, get_states_by_email(bot, today))
     except (OSError, ValueError, SlackApiError) as exc:
         presence_error = type(exc).__name__
     counts: Counter[str] = Counter()
@@ -203,7 +207,7 @@ def sync_statuses(
         owned = json.loads(saved) if saved else []
         if (
             presence_error
-            and desired["status_text"] != LEAVE_TEXT
+            and desired["status_emoji"] != LEAVE_EMOJI
             and any(status["status_text"] in PRESENCE_TEXTS for status in owned)
         ):
             continue
