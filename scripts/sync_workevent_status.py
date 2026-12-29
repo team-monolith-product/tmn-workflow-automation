@@ -51,7 +51,7 @@ def leave_text(code: str) -> str:
 
 def active_statuses(events: list[dict], now: datetime) -> dict[str, Status]:
     today = now.date().isoformat()
-    midnight = datetime.combine(now.date() + timedelta(days=1), time(), KST)
+    day_start = datetime.combine(now.date(), time(), KST)
     active: dict[str, tuple[bool, int, str]] = {}
     for event in events:
         if event["status"] not in {"APPROVED", "INFORMED"} or not event.get("email"):
@@ -68,14 +68,17 @@ def active_statuses(events: list[dict], now: datetime) -> dict[str, Status]:
             continue
         if not event["wk_start_date"] <= today <= event["wk_end_date"]:
             continue
-        end = midnight
-        if leave:
-            start, end = (
-                datetime.combine(now.date(), time.fromisoformat(event[field]), KST)
-                for field in ("evt_start_time", "evt_end_time")
+        start, end = day_start, day_start + timedelta(days=1)
+        if leave and code.endswith(("_AM", "_PM", "_TIME")):
+            start = datetime.combine(
+                now.date(), time.fromisoformat(event["evt_start_time"]), KST
             )
-            if not start <= now < end:
-                continue
+        if leave and code.endswith(("_AM", "_TIME")):
+            end = datetime.combine(
+                now.date(), time.fromisoformat(event["evt_end_time"]), KST
+            )
+        if not start <= now < end:
+            continue
         email = event["email"].strip().casefold()
         candidate = leave, int(end.timestamp()), text
         if email not in active or candidate > active[email]:
