@@ -18,7 +18,7 @@ from slack_sdk import WebClient
 from slack_sdk.errors import SlackApiError
 
 from api.wantedspace import get_workevent
-from service.presence import AWAY, OFF, get_states_by_email
+from service.presence import AWAY, CLOCKED_IN, OFF, WORKING, get_states_by_email
 from service.slack import get_users_by_email
 
 KST = timezone(timedelta(hours=9))
@@ -27,6 +27,8 @@ UNCERTAIN_WRITES = {"internal_error", "fatal_error", "partial_profile_set_failed
 PRESENCE_STATUSES = {
     AWAY: ("자리비움 중", ":coffee:"),
     OFF: ("퇴근", ":house:"),
+    WORKING: ("근무 중", ":large_green_circle:"),
+    CLOCKED_IN: ("근무 중", ":large_green_circle:"),
 }
 PRESENCE_TEXTS = {text for text, _ in PRESENCE_STATUSES.values()}
 SYNC_LOCK = Lock()
@@ -225,7 +227,7 @@ def sync_statuses(
             counts[result] += 1
     counts["unmatched"] = len(active)
     if presence_error:
-        raise RuntimeError(f"자리비움·퇴근 조회 실패 ({presence_error}) {dict(counts)}")
+        raise RuntimeError(f"근무 상태 조회 실패 ({presence_error}) {dict(counts)}")
     return counts
 
 

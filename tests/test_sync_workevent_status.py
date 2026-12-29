@@ -30,6 +30,7 @@ AWAY = {
     "status_expiration": 0,
 }
 OFF = dict(AWAY, status_text="퇴근", status_emoji=":house:")
+WORKING = dict(AWAY, status_text="근무 중", status_emoji=":large_green_circle:")
 STOP = ":relaxed:*{}* *`자리비움중`* 입니다 (업무시작: `/wns in`)"
 RESUME = (
     "*{}* `12월 28일(월)` *근무중* 입니다. (자리비움: `/wns stop`, 퇴근: `/wns out`)"
@@ -431,24 +432,25 @@ def test_away_until_latest_message_says_otherwise(ws, template):
     ws.run()
     assert ws.writer.users_profile_set.call_count == 1
     ws.presence.insert(0, presence(template))
-    assert ws.run()["cleared"] == 1
-    assert not ws.records
+    assert ws.run()["근무 중"] == 1
+    assert ws.writer.users_profile_set.call_args == call(user="U1", profile=WORKING)
 
 
-@pytest.mark.parametrize("template", [STOP, CLOCK_OUT])
+@pytest.mark.parametrize("template", [STOP, CLOCK_OUT, RESUME, CLOCK_IN])
 def test_field_work_takes_precedence_over_presence(ws, template):
     ws.presence.append(presence(template))
     assert ws.run()["외근 중"] == 1
     ws.writer.users_profile_set.assert_called_once_with(user="U1", profile=OUT)
 
 
-def test_leave_takes_precedence_over_away(ws):
+@pytest.mark.parametrize("template", [STOP, RESUME])
+def test_leave_takes_precedence_over_presence(ws, template):
     ws.events[0]["wk_event"] = "WNS_VACATION_PM"
-    ws.presence.append(presence(STOP))
+    ws.presence.append(presence(template))
     assert ws.run()["오후 휴가 중"] == 1
 
 
-@pytest.mark.parametrize("template", [STOP, CLOCK_OUT])
+@pytest.mark.parametrize("template", [STOP, CLOCK_OUT, RESUME, CLOCK_IN])
 def test_presence_has_no_end_time_and_clears_after_midnight(ws, template):
     ws.events.clear()
     ws.presence.append(presence(template))
@@ -460,9 +462,10 @@ def test_presence_has_no_end_time_and_clears_after_midnight(ws, template):
     assert not ws.records
 
 
-def test_away_preserves_personal_status(ws):
+@pytest.mark.parametrize("template", [STOP, CLOCK_IN])
+def test_presence_preserves_personal_status(ws, template):
     ws.events.clear()
-    ws.presence.append(presence(STOP))
+    ws.presence.append(presence(template))
     ws.set_profile("U1", {"status_emoji": ":memo:"})
     assert ws.run()["preserved"] == 1
     ws.writer.users_profile_set.assert_not_called()
@@ -480,8 +483,7 @@ def test_never_guesses_between_same_names_or_unknown_names(ws, worktimes, capsys
     ws.writer.users_profile_set.assert_not_called()
 
 
-def test_worktime_is_requested_only_when_someone_is_away_or_off(ws):
-    ws.presence.append(presence(RESUME))
+def test_worktime_is_not_requested_without_presence_messages(ws):
     ws.run()
     presence_service.get_worktime.assert_not_called()
 
@@ -506,7 +508,7 @@ def test_presence_failure_only_holds_presence_statuses(ws, fail):
     ws.profiles["U2"] = dict(sync.EMPTY, email="b@example.com")
     ws.events.append(dict(EVENT, email="b@example.com"))
     fail(ws)
-    with pytest.raises(RuntimeError, match="자리비움·퇴근 조회 실패") as exc:
+    with pytest.raises(RuntimeError, match="근무 상태 조회 실패") as exc:
         ws.run()
     assert "private" not in str(exc.value)
     assert ws.profiles["U1"]["status_text"] == "자리비움 중"
@@ -525,7 +527,7 @@ def test_latest_message_wins_regardless_of_page_order(ws):
             {"messages": page} for page in pages
         ]
         ws.run()
-    ws.writer.users_profile_set.assert_not_called()
+    ws.writer.users_profile_set.assert_called_once_with(user="U1", profile=WORKING)
 
 
 def test_clock_out_replaces_away_until_clock_in(ws):
@@ -536,7 +538,7 @@ def test_clock_out_replaces_away_until_clock_in(ws):
     assert ws.run()["퇴근"] == 1
     assert ws.writer.users_profile_set.call_args == call(user="U1", profile=OFF)
     ws.presence.insert(0, presence(CLOCK_IN))
-    assert ws.run()["cleared"] == 1
+    assert ws.run()["근무 중"] == 1
 
 
 def test_leave_takes_precedence_over_clock_out(ws):
