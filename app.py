@@ -21,6 +21,7 @@ from app.knowledge import register_knowledge_middleware
 from app.ops_mail import register_ops_mail_handlers
 from app.sms import register_sms_handlers
 from app.socket_mode_handler import AsyncImmediateAckSocketModeHandler
+from app.workevent_status import register_workevent_status_middleware
 from scheduler import start_scheduler
 from service.db import get_dsn
 
@@ -57,6 +58,7 @@ app_contents = AsyncApp(token=os.environ.get("SLACK_BOT_TOKEN_CONTENTS"))
 
 # 이벤트 핸들러 등록
 register_general_handlers(app)
+register_workevent_status_middleware(app)
 # 리스너가 아니라 미들웨어다. 대표 봇에 이미 message 리스너가 있어서
 # 리스너를 추가하면 Bolt 디스패치가 둘 중 하나에서 멈춘다.
 register_knowledge_middleware(app)

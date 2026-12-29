@@ -7,7 +7,8 @@ import argparse
 import json
 import os
 from collections import Counter
-from datetime import datetime, time, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
+from threading import Lock
 from typing import TypedDict
 
 from dotenv import load_dotenv
@@ -17,11 +18,19 @@ from slack_sdk import WebClient
 from slack_sdk.errors import SlackApiError
 
 from api.wantedspace import get_workevent
+from service.presence import AWAY, OFF, get_states_by_email
 from service.slack import get_users_by_email
 
 KST = timezone(timedelta(hours=9))
 PER_USER_ERRORS = {"cannot_update_admin_user", "not_allowed", "user_not_found"}
 UNCERTAIN_WRITES = {"internal_error", "fatal_error", "partial_profile_set_failed"}
+PRESENCE_STATUSES = {
+    AWAY: ("자리비움 중", ":coffee:"),
+    OFF: ("퇴근", ":house:"),
+}
+PRESENCE_TEXTS = {text for text, _ in PRESENCE_STATUSES.values()}
+LEAVE_TEXT = "휴가 중"
+SYNC_LOCK = Lock()
 
 
 class Status(TypedDict):
@@ -65,12 +74,27 @@ def active_statuses(events: list[dict], now: datetime) -> dict[str, Status]:
             active[email] = candidate
     return {
         email: Status(
-            status_text="휴가 중" if leave else "외근 중",
+            status_text=LEAVE_TEXT if leave else "외근 중",
             status_emoji=":palm_tree:" if leave else ":briefcase:",
             status_expiration=expiration,
         )
         for email, (leave, expiration) in active.items()
     }
+
+
+def add_presence(
+    active: dict[str, Status], states: dict[str, str], today: date
+) -> None:
+    midnight = datetime.combine(today + timedelta(days=1), time(), KST)
+    for email, state in states.items():
+        if email in active and active[email]["status_text"] == LEAVE_TEXT:
+            continue
+        text, emoji = PRESENCE_STATUSES[state]
+        active[email] = Status(
+            status_text=text,
+            status_emoji=emoji,
+            status_expiration=int(midnight.timestamp()),
+        )
 
 
 def status_key(user: str) -> str:
@@ -153,11 +177,17 @@ def sync_member(
 def sync_statuses(
     bot: WebClient, writer: WebClient | None, store: Redis, now: datetime
 ) -> Counter[str]:
+    today = now.date()
     try:
-        events = get_workevent(type="day", date=now.date().isoformat())["results"]
+        events = get_workevent(type="day", date=today.isoformat())["results"]
     except RequestException as exc:
         raise RuntimeError(f"근태 조회 실패 ({type(exc).__name__})") from None
     active = active_statuses(events, now)
+    presence_error = None
+    try:
+        add_presence(active, get_states_by_email(bot, today), today)
+    except (OSError, ValueError, SlackApiError) as exc:
+        presence_error = type(exc).__name__
     counts: Counter[str] = Counter()
     members = [
         (email, member)
@@ -171,6 +201,12 @@ def sync_statuses(
         if desired == EMPTY and not saved:
             continue
         owned = json.loads(saved) if saved else []
+        if (
+            presence_error
+            and desired["status_text"] != LEAVE_TEXT
+            and any(status["status_text"] in PRESENCE_TEXTS for status in owned)
+        ):
+            continue
         try:
             result = sync_member(bot, writer, store, member, desired, owned)
         except SlackApiError as exc:
@@ -183,6 +219,8 @@ def sync_statuses(
         if result:
             counts[result] += 1
     counts["unmatched"] = len(active)
+    if presence_error:
+        raise RuntimeError(f"자리비움·퇴근 조회 실패 ({presence_error}) {dict(counts)}")
     return counts
 
 
@@ -193,7 +231,7 @@ def main(*, dry_run: bool = False) -> None:
         return
     bot = WebClient(token=os.environ["SLACK_BOT_TOKEN"])
     writer = None if dry_run else WebClient(token=token)
-    with Redis.from_url(
+    with SYNC_LOCK, Redis.from_url(
         os.environ["REDIS_URL"],
         password=os.environ["REDIS_PASSWORD"],
         decode_responses=True,

@@ -6,6 +6,7 @@ from slack_sdk.errors import SlackApiError
 from slack_sdk.web.slack_response import SlackResponse
 
 from scripts import sync_workevent_status as sync
+from service import presence as presence_service
 
 NOW = datetime(2026, 12, 28, 10, tzinfo=sync.KST)
 EMAIL = "a@example.com"
@@ -23,6 +24,25 @@ OUT = {
     "status_emoji": ":briefcase:",
     "status_expiration": int(NOW.replace(hour=18).timestamp()),
 }
+AWAY = {
+    "status_text": "자리비움 중",
+    "status_emoji": ":coffee:",
+    "status_expiration": int(datetime(2026, 12, 29, tzinfo=sync.KST).timestamp()),
+}
+OFF = dict(AWAY, status_text="퇴근", status_emoji=":house:")
+STOP = ":relaxed:*{}* *`자리비움중`* 입니다 (업무시작: `/wns in`)"
+RESUME = (
+    "*{}* `12월 28일(월)` *근무중* 입니다. (자리비움: `/wns stop`, 퇴근: `/wns out`)"
+)
+CLOCK_IN = "*{}* `12월 28일(월)` 출근했습니다."
+CLOCK_OUT = "*{}* `12월 28일(월)` 퇴근했습니다."
+
+
+def presence(template, name="홍길동"):
+    return {
+        "user": presence_service.WANTEDSPACE_BOT_USER_ID,
+        "text": template.format(name),
+    }
 
 
 @pytest.mark.parametrize(
@@ -75,6 +95,8 @@ class Workspace:
         self.events = [dict(EVENT)]
         self.profiles = {"U1": dict(sync.EMPTY, email=EMAIL)}
         self.records = {}
+        self.presence = []
+        self.worktimes = [{"username": "홍길동", "email": EMAIL.upper()}]
         self.bot = Mock(spec=sync.WebClient)
         self.bot.users_list.side_effect = lambda limit: [
             {"members": [{"id": user, "profile": profile}]}
@@ -83,6 +105,14 @@ class Workspace:
         self.bot.users_info.side_effect = lambda user: {
             "user": {"profile": self.profiles[user]}
         }
+        self.bot.conversations_history.side_effect = lambda **kwargs: [
+            {
+                "messages": [
+                    dict(message, ts=str(-index))
+                    for index, message in enumerate(self.presence)
+                ]
+            }
+        ]
         self.writer = Mock(spec=sync.WebClient)
         self.writer.users_profile_set.side_effect = self.set_profile
         self.store = Mock(spec=sync.Redis)
@@ -106,6 +136,11 @@ def ws(monkeypatch):
     workspace = Workspace()
     monkeypatch.setattr(
         sync, "get_workevent", Mock(return_value={"results": workspace.events})
+    )
+    monkeypatch.setattr(
+        presence_service,
+        "get_worktime",
+        Mock(return_value={"results": workspace.worktimes}),
     )
     return workspace
 
@@ -338,3 +373,154 @@ def test_only_live_sync_uses_profile_token(monkeypatch, dry_run):
         assert writer is None
     else:
         assert writer.token == "profile"
+
+
+@pytest.mark.parametrize(
+    ("template", "state", "month_day"),
+    [
+        (STOP, "자리비움중", None),
+        (RESUME, "근무중", (12, 28)),
+        (CLOCK_IN, "출근했습니다", (12, 28)),
+        (CLOCK_OUT, "퇴근했습니다", (12, 28)),
+    ],
+)
+def test_reads_presence_from_text_blocks_or_attachments(template, state, month_day):
+    message = presence(template)
+    text = message.pop("text")
+    for content in (
+        {"text": text},
+        {"text": "", "blocks": [{"type": "section", "text": {"text": text}}]},
+        {"attachments": [{"text": text}]},
+        {"attachments": [{"fallback": text}]},
+    ):
+        assert presence_service.parse_presence(message | content) == (
+            "홍길동",
+            state,
+            month_day,
+        )
+
+
+def test_ignores_requests_and_messages_from_other_users():
+    assert presence_service.parse_presence(presence("*연차 신청*\n>신청인: {}")) is None
+    assert presence_service.parse_presence(dict(presence(STOP), user="U1")) is None
+
+
+@pytest.mark.parametrize("template", [RESUME, CLOCK_IN])
+def test_away_until_latest_message_says_otherwise(ws, template):
+    ws.events.clear()
+    ws.presence[:] = [presence(STOP), presence(CLOCK_IN)]
+    assert ws.run()["자리비움 중"] == 1
+    ws.writer.users_profile_set.assert_called_once_with(user="U1", profile=AWAY)
+    assert ws.bot.conversations_history.call_args.kwargs["oldest"] == str(
+        datetime(2026, 12, 28, tzinfo=sync.KST).timestamp()
+    )
+    ws.run()
+    assert ws.writer.users_profile_set.call_count == 1
+    ws.presence.insert(0, presence(template))
+    assert ws.run()["cleared"] == 1
+    assert not ws.records
+
+
+def test_away_overrides_field_work_then_restores_it(ws):
+    ws.run()
+    ws.presence.append(presence(STOP))
+    assert ws.run()["자리비움 중"] == 1
+    ws.presence.insert(0, presence(RESUME))
+    assert ws.run()["외근 중"] == 1
+
+
+def test_leave_takes_precedence_over_away(ws):
+    ws.events[0]["wk_event"] = "WNS_VACATION_FULL"
+    ws.presence.append(presence(STOP))
+    assert ws.run()["휴가 중"] == 1
+
+
+def test_away_preserves_personal_status(ws):
+    ws.events.clear()
+    ws.presence.append(presence(STOP))
+    ws.set_profile("U1", {"status_emoji": ":memo:"})
+    assert ws.run()["preserved"] == 1
+    ws.writer.users_profile_set.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "worktimes", [[], [{"username": "홍길동", "email": "b@example.com"}]]
+)
+def test_never_guesses_between_same_names_or_unknown_names(ws, worktimes, capsys):
+    ws.events.clear()
+    ws.presence.append(presence(STOP))
+    ws.worktimes[:] = worktimes and ws.worktimes + worktimes
+    ws.run()
+    assert "특정하지 못함: 1명" in capsys.readouterr().out
+    ws.writer.users_profile_set.assert_not_called()
+
+
+def test_worktime_is_requested_only_when_someone_is_away_or_off(ws):
+    ws.presence.append(presence(RESUME))
+    ws.run()
+    presence_service.get_worktime.assert_not_called()
+
+
+def fail_history(ws):
+    ws.bot.conversations_history.side_effect = slack_error("not_in_channel")
+
+
+def fail_worktime(ws):
+    presence_service.get_worktime.side_effect = sync.RequestException("?key=private")
+
+
+def fail_worktime_count(ws):
+    presence_service.get_worktime.side_effect = ValueError("?key=private")
+
+
+@pytest.mark.parametrize("fail", [fail_history, fail_worktime, fail_worktime_count])
+def test_presence_failure_only_holds_presence_statuses(ws, fail):
+    ws.presence.append(presence(STOP))
+    ws.run()
+    ws.profiles["U2"] = dict(sync.EMPTY, email="b@example.com")
+    ws.events.append(dict(EVENT, email="b@example.com"))
+    fail(ws)
+    with pytest.raises(RuntimeError, match="자리비움·퇴근 조회 실패") as exc:
+        ws.run()
+    assert "private" not in str(exc.value)
+    assert ws.profiles["U1"]["status_text"] == "자리비움 중"
+    assert ws.profiles["U2"]["status_text"] == "외근 중"
+    ws.events[0]["wk_event"] = "WNS_VACATION_FULL"
+    with pytest.raises(RuntimeError):
+        ws.run()
+    assert ws.profiles["U1"]["status_text"] == "휴가 중"
+
+
+def test_latest_message_wins_regardless_of_page_order(ws):
+    ws.events.clear()
+    old, new = dict(presence(STOP), ts="1"), dict(presence(RESUME), ts="2")
+    for pages in ([old], [new]), ([new], [old]):
+        ws.bot.conversations_history.side_effect = lambda pages=pages, **kwargs: [
+            {"messages": page} for page in pages
+        ]
+        ws.run()
+    ws.writer.users_profile_set.assert_not_called()
+
+
+def test_clock_out_replaces_away_and_field_work_until_clock_in(ws):
+    ws.presence.append(presence(STOP))
+    ws.run()
+    ws.presence.insert(0, presence(CLOCK_OUT))
+    assert ws.run()["퇴근"] == 1
+    assert ws.writer.users_profile_set.call_args == call(user="U1", profile=OFF)
+    ws.events.clear()
+    ws.presence.insert(0, presence(CLOCK_IN))
+    assert ws.run()["cleared"] == 1
+
+
+def test_leave_takes_precedence_over_clock_out(ws):
+    ws.events[0]["wk_event"] = "WNS_VACATION_FULL"
+    ws.presence.append(presence(CLOCK_OUT))
+    assert ws.run()["휴가 중"] == 1
+
+
+def test_late_clock_out_for_previous_day_is_not_shown_today(ws):
+    ws.events.clear()
+    ws.presence.append(presence(CLOCK_OUT.replace("28일(월)", "27일(일)")))
+    ws.run()
+    ws.writer.users_profile_set.assert_not_called()
