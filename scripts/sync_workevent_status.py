@@ -6,12 +6,10 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 import argparse
 import json
 import os
-import re
 from collections import Counter
-from collections.abc import Iterable
 from datetime import date, datetime, time, timedelta, timezone
 from threading import Lock
-from typing import NamedTuple, TypedDict
+from typing import TypedDict
 
 from dotenv import load_dotenv
 from redis import Redis
@@ -19,22 +17,18 @@ from requests import RequestException
 from slack_sdk import WebClient
 from slack_sdk.errors import SlackApiError
 
-from api.wantedspace import get_workevent, get_worktime
+from api.wantedspace import get_workevent
+from service.presence import AWAY, OFF, get_states_by_email
 from service.slack import get_users_by_email
 
 KST = timezone(timedelta(hours=9))
 PER_USER_ERRORS = {"cannot_update_admin_user", "not_allowed", "user_not_found"}
 UNCERTAIN_WRITES = {"internal_error", "fatal_error", "partial_profile_set_failed"}
-PRESENCE_CHANNEL_ID = "C02JX95U7AP"
-WANTEDSPACE_BOT_USER_ID = "U0501UMAE01"
-PRESENCE = re.compile(
-    r"\*([^*\n]+)\*\s+(?:`(\d+)월 (\d+)일[^`\n]*`\s+)?\*?`?"
-    r"(자리비움중|근무중|출근했습니다|퇴근했습니다)"
-)
 PRESENCE_STATUSES = {
-    "자리비움중": ("자리비움 중", ":coffee:"),
-    "퇴근했습니다": ("퇴근", ":house:"),
+    AWAY: ("자리비움 중", ":coffee:"),
+    OFF: ("퇴근", ":house:"),
 }
+PRESENCE_TEXTS = {text for text, _ in PRESENCE_STATUSES.values()}
 LEAVE_TEXT = "휴가 중"
 SYNC_LOCK = Lock()
 
@@ -85,58 +79,6 @@ def active_statuses(events: list[dict], now: datetime) -> dict[str, Status]:
             status_expiration=expiration,
         )
         for email, (leave, expiration) in active.items()
-    }
-
-
-class Presence(NamedTuple):
-    name: str
-    state: str
-    month_day: tuple[int, int] | None
-
-
-def parse_presence(message: dict) -> Presence | None:
-    if message.get("user") != WANTEDSPACE_BOT_USER_ID:
-        return None
-    texts = [message.get("text")]
-    for block in message.get("blocks", []):
-        texts.append((block.get("text") or {}).get("text"))
-    for attachment in message.get("attachments", []):
-        texts += [attachment.get(field) for field in ("pretext", "text", "fallback")]
-    match = PRESENCE.search("\n".join(text for text in texts if text))
-    if match is None:
-        return None
-    name, month, day, state = match.groups()
-    return Presence(name.strip(), state, (int(month), int(day)) if month else None)
-
-
-def get_presence_states(bot: WebClient, today: date) -> dict[str, str]:
-    midnight = datetime.combine(today, time(), KST)
-    latest: dict[str, Presence] = {}
-    for page in bot.conversations_history(
-        channel=PRESENCE_CHANNEL_ID, oldest=str(midnight.timestamp()), limit=200
-    ):
-        for message in page["messages"]:
-            if presence := parse_presence(message):
-                latest.setdefault(presence.name, presence)
-    return {
-        name: presence.state
-        for name, presence in latest.items()
-        if presence.state in PRESENCE_STATUSES
-        and presence.month_day in (None, (today.month, today.day))
-    }
-
-
-def match_emails(names: Iterable[str], worktimes: list[dict]) -> dict[str, str]:
-    emails: dict[str, set[str]] = {}
-    for worktime in worktimes:
-        if worktime.get("email"):
-            emails.setdefault(worktime["username"].strip(), set()).add(
-                worktime["email"].strip().casefold()
-            )
-    return {
-        name: next(iter(emails[name]))
-        for name in names
-        if len(emails.get(name, ())) == 1
     }
 
 
@@ -236,18 +178,17 @@ def sync_statuses(
     bot: WebClient, writer: WebClient | None, store: Redis, now: datetime
 ) -> Counter[str]:
     today = now.date()
-    states = get_presence_states(bot, today)
     try:
         events = get_workevent(type="day", date=today.isoformat())["results"]
-        worktimes = get_worktime(today.isoformat())["results"] if states else []
     except RequestException as exc:
         raise RuntimeError(f"근태 조회 실패 ({type(exc).__name__})") from None
     active = active_statuses(events, now)
-    emails = match_emails(states, worktimes)
-    add_presence(active, {emails[name]: states[name] for name in emails}, today)
+    presence_error = None
+    try:
+        add_presence(active, get_states_by_email(bot, today), today)
+    except (OSError, ValueError, SlackApiError) as exc:
+        presence_error = type(exc).__name__
     counts: Counter[str] = Counter()
-    if unidentified := len(states) - len(emails):
-        counts["presence_unidentified"] = unidentified
     members = [
         (email, member)
         for email, member in get_users_by_email(bot).items()
@@ -260,6 +201,12 @@ def sync_statuses(
         if desired == EMPTY and not saved:
             continue
         owned = json.loads(saved) if saved else []
+        if (
+            presence_error
+            and desired["status_text"] != LEAVE_TEXT
+            and any(status["status_text"] in PRESENCE_TEXTS for status in owned)
+        ):
+            continue
         try:
             result = sync_member(bot, writer, store, member, desired, owned)
         except SlackApiError as exc:
@@ -272,6 +219,8 @@ def sync_statuses(
         if result:
             counts[result] += 1
     counts["unmatched"] = len(active)
+    if presence_error:
+        raise RuntimeError(f"자리비움·퇴근 조회 실패 ({presence_error}) {dict(counts)}")
     return counts
 
 
