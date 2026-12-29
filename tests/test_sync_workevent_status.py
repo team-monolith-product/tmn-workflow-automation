@@ -22,7 +22,7 @@ EVENT = {
 OUT = {
     "status_text": "외근 중",
     "status_emoji": ":briefcase:",
-    "status_expiration": int(NOW.replace(hour=18).timestamp()),
+    "status_expiration": int(datetime(2026, 12, 29, tzinfo=sync.KST).timestamp()),
 }
 AWAY = {
     "status_text": "자리비움 중",
@@ -91,7 +91,11 @@ def test_skips_unconfirmed_out_of_range_and_unrelated_events():
         dict(EVENT, wk_event="WNS_SP_ABSENCE_UNPAID"),
     ]
     assert sync.active_statuses(events, NOW) == {}
-    assert sync.active_statuses([EVENT], NOW.replace(hour=18)) == {}
+
+
+@pytest.mark.parametrize("hour", [0, 8, 18, 23])
+def test_field_work_lasts_all_day_regardless_of_registered_time(hour):
+    assert sync.active_statuses([EVENT], NOW.replace(hour=hour)) == {EMAIL: OUT}
 
 
 class Workspace:
@@ -239,6 +243,7 @@ def test_redis_failure_before_recording_prevents_untracked_write(ws):
 
 @pytest.mark.parametrize("applied", [False, True])
 def test_reschedule_with_lost_response_reconciles_either_status(ws, applied):
+    ws.events[0]["wk_event"] = "WNS_VACATION_FULL"
     ws.run()
     ws.events[0]["evt_end_time"] = "13:00:00"
 
@@ -250,7 +255,9 @@ def test_reschedule_with_lost_response_reconciles_either_status(ws, applied):
     ws.writer.users_profile_set.side_effect = timeout
     with pytest.raises(TimeoutError):
         ws.run()
-    assert ws.store.set.call_args.kwargs["exat"] == OUT["status_expiration"]
+    assert ws.store.set.call_args.kwargs["exat"] == int(
+        NOW.replace(hour=18).timestamp()
+    )
     ws.writer.users_profile_set.side_effect = ws.set_profile
     ws.run()
     assert ws.profiles["U1"]["status_expiration"] == int(
@@ -262,6 +269,7 @@ def test_reschedule_with_lost_response_reconciles_either_status(ws, applied):
 
 
 def test_redis_outage_after_successful_slack_update_still_allows_cancellation(ws):
+    ws.events[0]["wk_event"] = "WNS_VACATION_FULL"
     ws.run()
     ws.events[0]["evt_end_time"] = "13:00:00"
     save = ws.store.set.side_effect
@@ -425,12 +433,11 @@ def test_away_until_latest_message_says_otherwise(ws, template):
     assert not ws.records
 
 
-def test_away_overrides_field_work_then_restores_it(ws):
-    ws.run()
-    ws.presence.append(presence(STOP))
-    assert ws.run()["자리비움 중"] == 1
-    ws.presence.insert(0, presence(RESUME))
+@pytest.mark.parametrize("template", [STOP, CLOCK_OUT])
+def test_field_work_takes_precedence_over_presence(ws, template):
+    ws.presence.append(presence(template))
     assert ws.run()["외근 중"] == 1
+    ws.writer.users_profile_set.assert_called_once_with(user="U1", profile=OUT)
 
 
 def test_leave_takes_precedence_over_away(ws):
@@ -441,12 +448,11 @@ def test_leave_takes_precedence_over_away(ws):
 
 @pytest.mark.parametrize("template", [STOP, CLOCK_OUT])
 def test_presence_has_no_end_time_and_clears_after_midnight(ws, template):
-    ws.run()
+    ws.events.clear()
     ws.presence.append(presence(template))
     ws.run()
     assert ws.profiles["U1"]["status_expiration"] == 0
     assert ws.store.set.call_args.kwargs["exat"] is None
-    ws.events.clear()
     ws.presence.clear()
     assert ws.run(now=datetime(2026, 12, 29, tzinfo=sync.KST))["cleared"] == 1
     assert not ws.records
@@ -492,6 +498,7 @@ def fail_worktime_count(ws):
 
 @pytest.mark.parametrize("fail", [fail_history, fail_worktime, fail_worktime_count])
 def test_presence_failure_only_holds_presence_statuses(ws, fail):
+    ws.events.clear()
     ws.presence.append(presence(STOP))
     ws.run()
     ws.profiles["U2"] = dict(sync.EMPTY, email="b@example.com")
@@ -502,7 +509,7 @@ def test_presence_failure_only_holds_presence_statuses(ws, fail):
     assert "private" not in str(exc.value)
     assert ws.profiles["U1"]["status_text"] == "자리비움 중"
     assert ws.profiles["U2"]["status_text"] == "외근 중"
-    ws.events[0]["wk_event"] = "WNS_VACATION_FULL"
+    ws.events.append(dict(EVENT, wk_event="WNS_VACATION_FULL"))
     with pytest.raises(RuntimeError):
         ws.run()
     assert ws.profiles["U1"]["status_text"] == "휴가 중"
@@ -519,13 +526,13 @@ def test_latest_message_wins_regardless_of_page_order(ws):
     ws.writer.users_profile_set.assert_not_called()
 
 
-def test_clock_out_replaces_away_and_field_work_until_clock_in(ws):
+def test_clock_out_replaces_away_until_clock_in(ws):
+    ws.events.clear()
     ws.presence.append(presence(STOP))
     ws.run()
     ws.presence.insert(0, presence(CLOCK_OUT))
     assert ws.run()["퇴근"] == 1
     assert ws.writer.users_profile_set.call_args == call(user="U1", profile=OFF)
-    ws.events.clear()
     ws.presence.insert(0, presence(CLOCK_IN))
     assert ws.run()["cleared"] == 1
 

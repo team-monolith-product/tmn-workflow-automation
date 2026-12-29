@@ -29,7 +29,6 @@ PRESENCE_STATUSES = {
     OFF: ("퇴근", ":house:"),
 }
 PRESENCE_TEXTS = {text for text, _ in PRESENCE_STATUSES.values()}
-LEAVE_EMOJI = ":palm_tree:"
 SYNC_LOCK = Lock()
 
 
@@ -52,6 +51,7 @@ def leave_text(code: str) -> str:
 
 def active_statuses(events: list[dict], now: datetime) -> dict[str, Status]:
     today = now.date().isoformat()
+    midnight = datetime.combine(now.date() + timedelta(days=1), time(), KST)
     active: dict[str, tuple[bool, int, str]] = {}
     for event in events:
         if event["status"] not in {"APPROVED", "INFORMED"} or not event.get("email"):
@@ -68,14 +68,14 @@ def active_statuses(events: list[dict], now: datetime) -> dict[str, Status]:
             continue
         if not event["wk_start_date"] <= today <= event["wk_end_date"]:
             continue
-        start = datetime.combine(
-            now.date(), time.fromisoformat(event["evt_start_time"]), KST
-        )
-        end = datetime.combine(
-            now.date(), time.fromisoformat(event["evt_end_time"]), KST
-        )
-        if not start <= now < end:
-            continue
+        end = midnight
+        if leave:
+            start, end = (
+                datetime.combine(now.date(), time.fromisoformat(event[field]), KST)
+                for field in ("evt_start_time", "evt_end_time")
+            )
+            if not start <= now < end:
+                continue
         email = event["email"].strip().casefold()
         candidate = leave, int(end.timestamp()), text
         if email not in active or candidate > active[email]:
@@ -83,7 +83,7 @@ def active_statuses(events: list[dict], now: datetime) -> dict[str, Status]:
     return {
         email: Status(
             status_text=text,
-            status_emoji=LEAVE_EMOJI if leave else ":briefcase:",
+            status_emoji=":palm_tree:" if leave else ":briefcase:",
             status_expiration=expiration,
         )
         for email, (leave, expiration, text) in active.items()
@@ -92,11 +92,9 @@ def active_statuses(events: list[dict], now: datetime) -> dict[str, Status]:
 
 def add_presence(active: dict[str, Status], states: dict[str, str]) -> None:
     for email, state in states.items():
-        if email in active and active[email]["status_emoji"] == LEAVE_EMOJI:
-            continue
         text, emoji = PRESENCE_STATUSES[state]
-        active[email] = Status(
-            status_text=text, status_emoji=emoji, status_expiration=0
+        active.setdefault(
+            email, Status(status_text=text, status_emoji=emoji, status_expiration=0)
         )
 
 
@@ -207,7 +205,7 @@ def sync_statuses(
         owned = json.loads(saved) if saved else []
         if (
             presence_error
-            and desired["status_emoji"] != LEAVE_EMOJI
+            and desired == EMPTY
             and any(status["status_text"] in PRESENCE_TEXTS for status in owned)
         ):
             continue
