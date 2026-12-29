@@ -12,9 +12,11 @@ PRESENCE_CHANNEL_ID = "C02JX95U7AP"
 WANTEDSPACE_BOT_USER_ID = "U0501UMAE01"
 AWAY = "자리비움중"
 OFF = "퇴근했습니다"
+WORKING = "근무중"
+CLOCKED_IN = "출근했습니다"
 PRESENCE = re.compile(
     r"\*([^*\n]+)\*\s+(?:`(\d+)월 (\d+)일[^`\n]*`\s+)?\*?`?"
-    rf"({AWAY}|{OFF}|근무중|출근했습니다)"
+    rf"({AWAY}|{OFF}|{WORKING}|{CLOCKED_IN})"
 )
 
 
@@ -56,8 +58,7 @@ def get_states_by_name(bot: WebClient, today: date) -> dict[str, str]:
     return {
         name: presence.state
         for name, presence in latest.items()
-        if presence.state in {AWAY, OFF}
-        and presence.month_day in (None, (today.month, today.day))
+        if presence.month_day in (None, (today.month, today.day))
     }
 
 
@@ -81,5 +82,5 @@ def get_states_by_email(bot: WebClient, today: date) -> dict[str, str]:
         return {}
     emails = match_emails(states, get_worktime(today.isoformat())["results"])
     if unidentified := len(states) - len(emails):
-        print(f"자리비움·퇴근 대상을 특정하지 못함: {unidentified}명")
+        print(f"근무 상태 대상을 특정하지 못함: {unidentified}명")
     return {email: states[name] for name, email in emails.items()}
