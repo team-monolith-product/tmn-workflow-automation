@@ -45,38 +45,40 @@ def presence(template, name="홍길동"):
     }
 
 
+MIDNIGHT = datetime(2026, 12, 29, tzinfo=sync.KST)
+
+
 @pytest.mark.parametrize(
-    ("code", "text"),
+    ("code", "text", "start", "end"),
     [
-        ("WNS_VACATION_FULL", "휴가 중"),
-        ("WNS_VACATION_ALTER_TIME", "휴가 중"),
-        ("WNS_SP_DEATH_PARENT", "휴가 중"),
-        ("WNS_HEALTH_HOSPITAL", "휴가 중"),
-        ("WNS_PUBLIC_RESERVE_AM", "오전 휴가 중"),
-        ("WNS_VACATION_PM", "오후 휴가 중"),
+        ("WNS_VACATION_FULL", "휴가 중", NOW.replace(hour=0), MIDNIGHT),
+        ("WNS_SP_DEATH_PARENT", "휴가 중", NOW.replace(hour=0), MIDNIGHT),
+        ("WNS_HEALTH_HOSPITAL", "휴가 중", NOW.replace(hour=0), MIDNIGHT),
+        ("WNS_VACATION_PM", "오후 휴가 중", NOW, MIDNIGHT),
+        ("WNS_PUBLIC_RESERVE_AM", "오전 휴가 중", NOW, NOW.replace(hour=12)),
+        ("WNS_VACATION_ALTER_TIME", "휴가 중", NOW, NOW.replace(hour=12)),
     ],
 )
-def test_leave_hides_reason_and_takes_precedence_only_during_registered_time(
-    code, text
+def test_leave_hides_reason_and_only_morning_or_hourly_leave_ends_before_midnight(
+    code, text, start, end
 ):
     leave = dict(
         EVENT,
         wk_event=code,
         status="APPROVED",
         evt_start_time="10:00:00",
-        evt_end_time="12:30:00",
+        evt_end_time="12:00:00",
     )
-    end = NOW.replace(hour=12, minute=30)
-    for events in ([EVENT, leave], [leave, EVENT]):
-        assert sync.active_statuses(events, NOW.replace(hour=9)) == {EMAIL: OUT}
-        assert sync.active_statuses(events, NOW) == {
-            EMAIL: {
-                "status_text": text,
-                "status_emoji": ":palm_tree:",
-                "status_expiration": int(end.timestamp()),
-            }
-        }
-        assert sync.active_statuses(events, end) == {EMAIL: OUT}
+    expected = {
+        "status_text": text,
+        "status_emoji": ":palm_tree:",
+        "status_expiration": int(end.timestamp()),
+    }
+    for hour in range(24):
+        now = NOW.replace(hour=hour)
+        status = expected if start <= now < end else OUT
+        for events in ([EVENT, leave], [leave, EVENT]):
+            assert sync.active_statuses(events, now) == {EMAIL: status}
 
 
 def test_skips_unconfirmed_out_of_range_and_unrelated_events():
@@ -243,7 +245,7 @@ def test_redis_failure_before_recording_prevents_untracked_write(ws):
 
 @pytest.mark.parametrize("applied", [False, True])
 def test_reschedule_with_lost_response_reconciles_either_status(ws, applied):
-    ws.events[0]["wk_event"] = "WNS_VACATION_FULL"
+    ws.events[0]["wk_event"] = "WNS_VACATION_ALTER_TIME"
     ws.run()
     ws.events[0]["evt_end_time"] = "13:00:00"
 
@@ -269,7 +271,7 @@ def test_reschedule_with_lost_response_reconciles_either_status(ws, applied):
 
 
 def test_redis_outage_after_successful_slack_update_still_allows_cancellation(ws):
-    ws.events[0]["wk_event"] = "WNS_VACATION_FULL"
+    ws.events[0]["wk_event"] = "WNS_VACATION_ALTER_TIME"
     ws.run()
     ws.events[0]["evt_end_time"] = "13:00:00"
     save = ws.store.set.side_effect
