@@ -34,7 +34,8 @@ SCHEMA_GUIDE = """
   project는 발송 당시 사업명. channel_id는 슬랙 채널 ID.
 - ops_mail_message(id, direction, counterpart, from_address, to_addresses text[],
   subject, body_text, channel_id, sent_by, auto_reply, received_at, created_at):
-  ops@team-mono.com이 주고받은 메일 한 통당 한 행.
+  ops@team-mono.com, easys@team-mono.com이 주고받은 메일 한 통당 한 행.
+  주소마다 채널이 따로라 channel_id로 주소를 가린다.
   direction은 in(받음)·out(보냄). counterpart는 상대방 주소(소문자).
   sent_by는 보낸 메일의 [보내기]를 누른 슬랙 사용자 ID. auto_reply는 부재중 등 자동응답.
   메일 시각은 COALESCE(received_at, created_at). channel_id는 메일을 올린 슬랙 채널 ID.

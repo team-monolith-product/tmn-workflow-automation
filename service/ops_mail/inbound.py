@@ -4,6 +4,9 @@ S3 에 저장된 받은 메일을 슬랙에 올리고 남깁니다.
 웹훅(app/ops_mail_sns.py)과 정리 작업(scripts/reconcile_ops_mail.py)이 같은 함수를
 부릅니다. 둘은 다른 프로세스라, 같은 원본을 동시에 맡지 않게 하는 것은 DB 입니다.
 
+메일은 받은 주소의 채널에 올립니다. 어느 주소로 온 메일인지는 객체 키의 prefix 로
+가립니다(service/ops_mail/mailbox.py).
+
 슬랙 스레드는 상대방 주소 하나에 하나입니다. 처음 오가는 상대면 채널에
 상대 주소로 스레드를 열고, 메일은 늘 그 스레드의 댓글로 답니다. 우리가 새 메일로
 먼저 보낸 상대라면 그 메일들을 스레드 첫 메시지에 보여줍니다.
@@ -27,6 +30,7 @@ from slack_sdk.web.async_client import AsyncWebClient
 
 from api.s3 import get_object
 from service.ops_mail import mime, store
+from service.ops_mail.mailbox import by_key
 from service.slack import escape
 
 KST = ZoneInfo("Asia/Seoul")
@@ -174,7 +178,7 @@ async def _deliver(bucket: str, key: str, ses_id: str) -> None:
     raw = await asyncio.to_thread(get_object, bucket, key)
     # 첨부 디코딩과 HTML 파싱이 무거워 이벤트 루프에서 돌리지 않는다.
     mail = await asyncio.to_thread(mime.parse, raw)
-    channel_id = os.environ["OPS_MAIL_SLACK_CHANNEL_ID"]
+    channel_id = by_key(key).channel
     counterpart = mail.reply_to_address
 
     # 보낸 사람 주소가 없는 원본(SES 가 수신 규칙을 만들 때 넣는 안내 등)은 답장할

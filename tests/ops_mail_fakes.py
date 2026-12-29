@@ -3,8 +3,11 @@
 from email.message import EmailMessage
 
 from service.ops_mail import mime
+from service.ops_mail.mailbox import MAILBOXES
 
 CHANNEL = "C_OPS"
+EASYS_CHANNEL = "C_EASYS"
+OPS = MAILBOXES[0]
 
 
 def raw_mail(headers: dict[str, str] | None = None) -> bytes:

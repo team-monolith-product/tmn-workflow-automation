@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from email.utils import getaddresses
 
 from service.ops_mail import mime
+from service.ops_mail.mailbox import Mailbox
 from service.ops_mail.store import ReplyTarget
 from service.slack import is_slack_hosted_file
 
@@ -49,6 +50,7 @@ class Draft:
     """[보내기] 를 기다리는 메일.
 
     Attributes:
+        mailbox: 보내는 주소. 초안을 부른 메일 채널의 주소입니다
         recipients: 받는 사람. 한 명씩 따로 보냅니다
         subject: 제목
         body: 본문
@@ -57,6 +59,7 @@ class Draft:
         attachments: 붙일 슬랙 파일
     """
 
+    mailbox: Mailbox
     recipients: list[str]
     subject: str
     body: str
@@ -72,6 +75,7 @@ class Draft:
 
 def make(
     *,
+    mailbox: Mailbox,
     thread_ts: str,
     target: ReplyTarget | None,
     body: str,
@@ -81,6 +85,7 @@ def make(
     """초안을 만듭니다. 상대방 스레드 안이면 답장, 밖이면 새 메일입니다.
 
     Args:
+        mailbox: 보내는 주소
         thread_ts: 도구를 부른 스레드
         target: store.reply_target. 상대방 스레드가 아니면 None
         body: 본문
@@ -112,6 +117,7 @@ def make(
                 " 없습니다. 잠시 뒤 다시 해 주세요."
             )
         return Draft(
+            mailbox=mailbox,
             recipients=[counterpart],
             subject=mime.reply_subject(target.mail.subject),
             body=body,
@@ -128,6 +134,7 @@ def make(
             " 나눠서 올려주세요."
         )
     return Draft(
+        mailbox=mailbox,
         recipients=recipients,
         subject=subject,
         body=body,

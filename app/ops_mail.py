@@ -1,5 +1,6 @@
 """
-슬랙에서 ops@team-mono.com 이름으로 메일을 보내는 흐름입니다.
+슬랙의 메일 채널에서 그 채널 주소(service/ops_mail/mailbox.py) 이름으로 메일을 보내는
+흐름입니다.
 
     ① 메일 채널의 상대방 스레드에서 "이렇게 답장해줘" 라고 말한다
        (스레드 밖에서는 받는 사람과 제목을 함께 말하면 새 메일.
@@ -21,7 +22,6 @@ import asyncio
 import dataclasses
 import hashlib
 import json
-import os
 
 from cachetools import TTLCache
 from langchain_core.tools import StructuredTool, tool
@@ -39,6 +39,7 @@ from service.ops_mail.draft import (
     megabytes,
     pick_files,
 )
+from service.ops_mail.mailbox import Mailbox, by_channel
 from service.slack import SlackThread, escape
 
 APPROVE = "ops_mail_approve"
@@ -55,10 +56,6 @@ _DRAFTS: TTLCache[str, Draft] = TTLCache(maxsize=200, ttl=3600)
 # 넘치면 전체를 같은 스레드에 파일로 올린다.
 PREVIEW_RECIPIENTS = 10
 PREVIEW_BODY_CHARS = 1500
-
-# 보내는 주소. IAM 정책이 From 을 이 주소로만 허용해서 설정으로 바꿀 일이 없다.
-FROM_ADDRESS = "ops@team-mono.com"
-FROM_HEADER = f"팀모노리스 <{FROM_ADDRESS}>"
 
 # 몇 통마다 카드에 진행 상황을 고쳐 쓸지. chat.update 는 분당 50회 남짓이 한도다.
 PROGRESS_EVERY = 20
@@ -173,55 +170,59 @@ def _blocks(draft_id: str, draft: Draft) -> list[dict]:
     ]
 
 
+DRAFT_DESCRIPTION = """
+{sender} 이름으로 보낼 메일 초안을 스레드에 올립니다.
+이 도구는 메일을 보내지 않습니다. 사람이 카드의 [보내기] 를 눌러야 나갑니다.
+
+상대방 메일 스레드 안에서 부르면 그 상대에게 보내는 답장이 됩니다.
+받는 사람과 제목은 스레드에서 정해지므로 body 만 주면 됩니다.
+
+스레드 밖에서 부르면 새 메일입니다. to(받는 사람 주소 목록)와
+subject(제목)가 필요합니다. 받는 사람이 여럿이면 한 명씩 따로 보내서
+서로의 주소가 보이지 않습니다. 한 번에 500명까지입니다.
+
+body 는 메일 본문 텍스트입니다. 사용자가 보낼 문장을 직접 주면("반갑고 라고
+보내줘") 한 글자도 고치지 않고 그 문장 그대로 씁니다. 인사·서명·이모지를
+덧붙이거나 말투를 바꾸지 않습니다. 사용자가 내용만 말했을 때("회의 언제
+끝나는지 물어봐")에만 문장을 지어 씁니다.
+
+attachments 는 붙일 파일 이름입니다. 이 스레드에 올라온 파일만 붙일 수
+있습니다. 대화의 각 메시지 끝 [첨부 파일: ...] 이 그 메시지에 올라온
+파일입니다. "이 파일" 은 요청한 메시지에 함께 올라온 파일입니다. 어느 파일인지
+정말 모를 때만 되묻습니다. 이름이 틀리면 스레드에 있는 파일 목록을
+돌려주니, 그중에서 골라 다시 부릅니다. 첨부가 없으면 비웁니다.
+
+Returns:
+    초안을 올렸다는 안내. 발송 결과가 아닙니다.
+""".strip()
+
+
 def get_ops_mail_tools(
     client: AsyncWebClient, thread: SlackThread
 ) -> list[StructuredTool]:
-    if thread.channel != os.environ.get("OPS_MAIL_SLACK_CHANNEL_ID"):
+    mailbox = by_channel(thread.channel)
+    if mailbox is None:
         return []
-    return [get_draft_ops_mail_tool(client, thread)]
+    return [get_draft_ops_mail_tool(client, thread, mailbox)]
 
 
 def get_draft_ops_mail_tool(
-    client: AsyncWebClient, thread: SlackThread
+    client: AsyncWebClient, thread: SlackThread, mailbox: Mailbox
 ) -> StructuredTool:
     channel = thread.channel
     thread_ts = thread.thread_ts
 
-    @tool
+    @tool(description=DRAFT_DESCRIPTION.format(sender=mailbox.from_header))
     async def draft_ops_mail(
         body: str,
         to: list[str] | None = None,
         subject: str = "",
         attachments: list[str] | None = None,
     ) -> str:
-        """
-        ops@team-mono.com 이름으로 보낼 메일 초안을 스레드에 올립니다.
-        이 도구는 메일을 보내지 않습니다. 사람이 카드의 [보내기] 를 눌러야 나갑니다.
-
-        상대방 메일 스레드 안에서 부르면 그 상대에게 보내는 답장이 됩니다.
-        받는 사람과 제목은 스레드에서 정해지므로 body 만 주면 됩니다.
-
-        스레드 밖에서 부르면 새 메일입니다. to(받는 사람 주소 목록)와
-        subject(제목)가 필요합니다. 받는 사람이 여럿이면 한 명씩 따로 보내서
-        서로의 주소가 보이지 않습니다. 한 번에 500명까지입니다.
-
-        body 는 메일 본문 텍스트입니다. 사용자가 보낼 문장을 직접 주면("반갑고 라고
-        보내줘") 한 글자도 고치지 않고 그 문장 그대로 씁니다. 인사·서명·이모지를
-        덧붙이거나 말투를 바꾸지 않습니다. 사용자가 내용만 말했을 때("회의 언제
-        끝나는지 물어봐")에만 문장을 지어 씁니다.
-
-        attachments 는 붙일 파일 이름입니다. 이 스레드에 올라온 파일만 붙일 수
-        있습니다. 대화의 각 메시지 끝 [첨부 파일: ...] 이 그 메시지에 올라온
-        파일입니다. "이 파일" 은 요청한 메시지에 함께 올라온 파일입니다. 어느 파일인지
-        정말 모를 때만 되묻습니다. 이름이 틀리면 스레드에 있는 파일 목록을
-        돌려주니, 그중에서 골라 다시 부릅니다. 첨부가 없으면 비웁니다.
-
-        Returns:
-            초안을 올렸다는 안내. 발송 결과가 아닙니다.
-        """
         target = await asyncio.to_thread(store.reply_target, channel, thread_ts)
         try:
             draft = make(
+                mailbox=mailbox,
                 thread_ts=thread_ts,
                 target=target,
                 body=body,
@@ -334,7 +335,7 @@ def _build(
         tuple[str, bytes]: (우리가 만든 Message-ID, MIME 원문)
     """
     return mime.build(
-        from_header=FROM_HEADER,
+        from_header=draft.mailbox.from_header,
         to_address=recipient,
         subject=draft.subject,
         body=draft.body,
@@ -359,7 +360,7 @@ async def _record(
             message_id=message_id,
             ses_message_id=ses_id,
             counterpart=recipient,
-            from_address=FROM_ADDRESS,
+            from_address=draft.mailbox.address,
             to_addresses=[recipient],
             subject=draft.subject,
             body_text=draft.body,

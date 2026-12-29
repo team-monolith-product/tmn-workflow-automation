@@ -7,7 +7,7 @@ import pytest
 
 from api import ses
 from app import ops_mail
-from ops_mail_fakes import CHANNEL, FakeSlack, fake_db
+from ops_mail_fakes import CHANNEL, EASYS_CHANNEL, OPS, FakeSlack, fake_db
 from service.ops_mail import draft as drafts
 from service.ops_mail import mime, store
 from service.slack import SlackThread
@@ -63,10 +63,16 @@ def test_상대_스레드_안에서는_그_상대에게_답장을_만든다():
 
     # When : 상대 스레드에서 본문만 주거나, 다른 사람을 받는 사람으로 주면
     draft = drafts.make(
-        thread_ts="ts-office", target=target, body="안내드립니다", to=[], subject=""
+        mailbox=OPS,
+        thread_ts="ts-office",
+        target=target,
+        body="안내드립니다",
+        to=[],
+        subject="",
     )
     with pytest.raises(drafts.DraftProblem) as other:
         drafts.make(
+            mailbox=OPS,
             thread_ts="ts-office",
             target=target,
             body="안내드립니다",
@@ -86,6 +92,7 @@ def test_스레드_밖에서_새_메일은_받는_사람과_제목이_있어야_
     # When : 메일 스레드가 아닌 곳에서 제목 없이 부르거나, 같은 주소를 겹쳐 주면
     with pytest.raises(drafts.DraftProblem) as missing:
         drafts.make(
+            mailbox=OPS,
             thread_ts="ts-chat",
             target=None,
             body="안녕하세요",
@@ -93,6 +100,7 @@ def test_스레드_밖에서_새_메일은_받는_사람과_제목이_있어야_
             subject="",
         )
     draft = drafts.make(
+        mailbox=OPS,
         thread_ts="ts-chat",
         target=None,
         body="안녕하세요",
@@ -103,6 +111,7 @@ def test_스레드_밖에서_새_메일은_받는_사람과_제목이_있어야_
     # Then : 제목을 달라고 하고, 다 있으면 받는 사람을 소문자로 한 번씩만 둔 새 메일이 된다
     assert "제목" in str(missing.value)
     assert draft == drafts.Draft(
+        mailbox=OPS,
         recipients=["a@b.kr", "c@d.kr"],
         subject="안내",
         body="안녕하세요",
@@ -140,6 +149,7 @@ def test_보내기를_누르면_첨부를_내려받아_함께_보낸다(monkeypa
     app = _FakeApp()
     ops_mail.register_ops_mail_handlers(app)
     ops_mail._DRAFTS["d1"] = drafts.Draft(
+        mailbox=OPS,
         recipients=["office@abc.kr"],
         subject="Re: 견적 문의",
         body="자료 보내드립니다",
@@ -185,6 +195,7 @@ def _fake_record(recorded: list):
 
 def _new_mail(recipients: list[str]) -> drafts.Draft:
     return drafts.Draft(
+        mailbox=OPS,
         recipients=recipients,
         subject="안내",
         body="안녕하세요",
@@ -193,7 +204,7 @@ def _new_mail(recipients: list[str]) -> drafts.Draft:
     )
 
 
-def _approve(app, slack, draft_id: str) -> None:
+def _approve(app, slack, draft_id: str, channel: str = CHANNEL) -> None:
     async def ack():
         pass
 
@@ -202,7 +213,7 @@ def _approve(app, slack, draft_id: str) -> None:
             ack=ack,
             body={
                 "actions": [{"value": draft_id}],
-                "container": {"channel_id": CHANNEL, "message_ts": "ts-card"},
+                "container": {"channel_id": channel, "message_ts": "ts-card"},
                 "user": {"id": "U1"},
             },
             client=slack,
@@ -271,7 +282,7 @@ def test_받는_사람이_많아도_카드는_한_장이고_전체_명단은_파
     fake_db(monkeypatch, ops_mail, thread=None)
     slack = FakeSlack()
     draft_ops_mail = ops_mail.get_draft_ops_mail_tool(
-        slack, SlackThread(CHANNEL, "ts-chat", None, [])
+        slack, SlackThread(CHANNEL, "ts-chat", None, []), OPS
     )
     recipients = [f"school{i}@abc.kr" for i in range(12)]
 
@@ -293,7 +304,7 @@ def test_본문이_길면_카드에는_앞부분만_싣고_전체는_파일로_�
     fake_db(monkeypatch, ops_mail, thread=None)
     slack = FakeSlack()
     draft_ops_mail = ops_mail.get_draft_ops_mail_tool(
-        slack, SlackThread(CHANNEL, "ts-chat", None, [])
+        slack, SlackThread(CHANNEL, "ts-chat", None, []), OPS
     )
     body = "가" * 4000
 
@@ -345,10 +356,22 @@ def test_상대_스레드인데_받은_메일_기록이_없으면_새_메일로_
     # When : 그 스레드에서 다른 사람과 제목을 주고 초안을 만들면
     with pytest.raises(drafts.DraftProblem) as other:
         drafts.make(
-            thread_ts="ts-office", target=target, body="x", to=["x@y.kr"], subject="s"
+            mailbox=OPS,
+            thread_ts="ts-office",
+            target=target,
+            body="x",
+            to=["x@y.kr"],
+            subject="s",
         )
     with pytest.raises(drafts.DraftProblem) as unrecorded:
-        drafts.make(thread_ts="ts-office", target=target, body="x", to=[], subject="")
+        drafts.make(
+            mailbox=OPS,
+            thread_ts="ts-office",
+            target=target,
+            body="x",
+            to=[],
+            subject="",
+        )
 
     # Then : 받는 사람은 여전히 그 상대로 고정되고, 기록이 생길 때까지 답장도 막는다
     assert "바꿀 수 없습니다" in str(other.value)
@@ -381,7 +404,12 @@ def test_보낸_뒤_기록이_실패하면_멈추고_카드에_남긴다(monkeyp
 def test_받는_사람_한_칸에는_주소_하나만_받는다():
     def make(to, subject="안내"):
         return drafts.make(
-            thread_ts="ts-chat", target=None, body="안녕하세요", to=to, subject=subject
+            mailbox=OPS,
+            thread_ts="ts-chat",
+            target=None,
+            body="안녕하세요",
+            to=to,
+            subject=subject,
         )
 
     # When / Then : 한 칸에 여럿, 주소 아닌 것, 줄바꿈 제목은 막고 이름 붙은 주소는 주소만 쓴다
@@ -465,6 +493,7 @@ def test_슬랙_밖_주소의_파일은_내려받지_않는다():
 
 def test_카드는_본문도_이스케이프해_실제로_나갈_글자를_보여준다():
     draft = drafts.Draft(
+        mailbox=OPS,
         recipients=["a@b.kr"],
         subject="안내",
         body="팀모노리스 <ops@team-mono.com> & <!channel>",
@@ -626,6 +655,7 @@ def test_맥에서_올린_한글_파일_이름도_완성형_이름으로_고른�
 def test_수정할_때_앞_초안을_에이전트가_읽을_글로_넘긴다():
     """카드가 수정 요청 문구로 바뀌어, 넘기지 않으면 에이전트가 앞 본문을 모른다"""
     draft = drafts.Draft(
+        mailbox=OPS,
         recipients=["chk@team-mono.com"],
         subject="회의 & 일정",
         body="안녕하세요.\n\n회의는 언제쯤 마치실 예정이신가요?",
@@ -657,6 +687,7 @@ def test_카드의_첨부는_슬랙_파일로_걸고_올린_시각을_보여준�
     # When : 고른 파일로 카드 글을 만들면
     picked = drafts.pick_files(messages, ["계약서|최종.pdf"])
     draft = drafts.Draft(
+        mailbox=OPS,
         recipients=["a@b.kr"],
         subject="안내",
         body="본문",
@@ -675,6 +706,7 @@ def test_카드의_첨부는_슬랙_파일로_걸고_올린_시각을_보여준�
 
 def test_링크가_없는_첨부는_이름만_보여준다():
     draft = drafts.Draft(
+        mailbox=OPS,
         recipients=["a@b.kr"],
         subject="안내",
         body="본문",
@@ -773,3 +805,49 @@ def test_메일_수정_창은_고른_것과_앞_초안을_에이전트에게_넘
     assert revised[0]["text"] == "회의는 언제 마쳐요?"
     assert "본문:\n안녕하세요" in revised[0]["previous"]
     assert "d-rev" not in ops_mail._DRAFTS
+
+
+def test_메일_채널이_아닌_곳에는_발송_도구를_주지_않는다(monkeypatch):
+    monkeypatch.setenv("OPS_MAIL_SLACK_CHANNEL_ID", CHANNEL)
+    monkeypatch.setenv("EASYS_MAIL_SLACK_CHANNEL_ID", EASYS_CHANNEL)
+
+    # When : 두 메일 채널이 아닌 채널에서 도구를 고르면
+    tools = ops_mail.get_ops_mail_tools(
+        FakeSlack(), SlackThread("C_OTHER", "ts", None, [])
+    )
+
+    # Then : 메일을 보내는 도구가 없다
+    assert tools == []
+
+
+def test_이지스_채널에서_만든_초안은_이지스_주소로_나가고_그_주소로_남는다(monkeypatch):
+    monkeypatch.setenv("OPS_MAIL_SLACK_CHANNEL_ID", CHANNEL)
+    monkeypatch.setenv("EASYS_MAIL_SLACK_CHANNEL_ID", EASYS_CHANNEL)
+    fake_db(monkeypatch, ops_mail, thread=None)
+    monkeypatch.setattr(ops_mail, "_DRAFTS", {})
+    sent = []
+    rows = []
+    monkeypatch.setattr(
+        ops_mail, "send_mime", lambda raw: sent.append(raw) or {"MessageId": "s"}
+    )
+    monkeypatch.setattr(ops_mail.store, "insert", rows.append)
+    app = _FakeApp()
+    ops_mail.register_ops_mail_handlers(app)
+    slack = FakeSlack()
+
+    # When : 이지스 채널에서 새 메일 초안을 만들고 [보내기] 를 누르면
+    (tool,) = ops_mail.get_ops_mail_tools(
+        slack, SlackThread(EASYS_CHANNEL, "ts-chat", None, [])
+    )
+    asyncio.run(
+        tool.ainvoke(
+            {"body": "삭제했습니다", "to": ["p@abc.kr"], "subject": "삭제 완료"}
+        )
+    )
+    (draft_id,) = ops_mail._DRAFTS
+    _approve(app, slack, draft_id, channel=EASYS_CHANNEL)
+
+    # Then : 이지스 주소로 나가고, 보낸 메일도 그 주소로 남는다
+    (raw,) = sent
+    assert mime.parse(raw).from_address == "easys@team-mono.com"
+    assert rows[0].from_address == "easys@team-mono.com"

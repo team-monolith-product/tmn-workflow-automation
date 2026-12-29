@@ -5,7 +5,14 @@ import datetime
 
 import pytest
 
-from ops_mail_fakes import CHANNEL, FakeSlack, fake_db, parse_headers, raw_mail
+from ops_mail_fakes import (
+    CHANNEL,
+    EASYS_CHANNEL,
+    FakeSlack,
+    fake_db,
+    parse_headers,
+    raw_mail,
+)
 from service.ops_mail import inbound
 
 
@@ -133,7 +140,11 @@ def _reconcile(monkeypatch, objects, process, *, settled=(), given_up=()):
     monkeypatch.setenv("OPS_MAIL_SLACK_CHANNEL_ID", CHANNEL)
     monkeypatch.setenv("SLACK_BOT_TOKEN", "xoxb-test")
     monkeypatch.setattr(reconcile_ops_mail, "AsyncWebClient", FakeSlack)
-    monkeypatch.setattr(reconcile_ops_mail, "list_objects", lambda b, p: objects)
+    monkeypatch.setattr(
+        reconcile_ops_mail,
+        "list_objects",
+        lambda b, p: [item for item in objects if item["Key"].startswith(p)],
+    )
     monkeypatch.setattr(reconcile_ops_mail, "process_object", process)
     FakeSlack.last = None
     reconcile_ops_mail.main()
@@ -327,3 +338,91 @@ def test_받은_메일의_슬랙_문법은_글자로_올린다(monkeypatch):
     texts = " ".join(post["text"] for post in FakeSlack.last.posts)
     for markup in ("<!channel>", "<!here>", "<@U123>", "<https://evil.kr|"):
         assert markup not in texts
+
+
+def test_받은_메일은_객체_키_prefix_의_주소_채널에_올리고_그_채널로_남긴다(monkeypatch):
+    monkeypatch.setenv("OPS_MAIL_SLACK_CHANNEL_ID", CHANNEL)
+    monkeypatch.setenv("EASYS_MAIL_SLACK_CHANNEL_ID", EASYS_CHANNEL)
+    monkeypatch.setenv("SLACK_BOT_TOKEN", "xoxb-test")
+    monkeypatch.setattr(inbound, "AsyncWebClient", FakeSlack)
+    monkeypatch.setattr(inbound, "get_object", lambda bucket, key: raw_mail())
+    inserted = fake_db(monkeypatch, inbound, thread=None)
+
+    # When : easys/ 에 들어온 원본을 처리하면
+    asyncio.run(inbound.process_object("bucket", "easys/abc"))
+
+    # Then : 이지스 채널에 스레드를 열어 올리고, 그 채널의 메일로 남긴다
+    assert {post["channel"] for post in FakeSlack.last.posts} == {EASYS_CHANNEL}
+    assert inserted[0].channel_id == EASYS_CHANNEL
+
+
+def test_어느_주소의_prefix_도_아닌_원본은_어느_채널에도_올리지_않는다(monkeypatch):
+    monkeypatch.setenv("OPS_MAIL_SLACK_CHANNEL_ID", CHANNEL)
+    monkeypatch.setenv("SLACK_BOT_TOKEN", "xoxb-test")
+    monkeypatch.setattr(inbound, "AsyncWebClient", FakeSlack)
+    monkeypatch.setattr(inbound, "get_object", lambda bucket, key: raw_mail())
+    FakeSlack.last = None
+    fake_db(monkeypatch, inbound, thread=None)
+    monkeypatch.setattr(inbound.store, "fail", lambda ses_id, error: None)
+
+    # When : 메일 주소의 prefix 가 아닌 곳의 원본을 처리하면
+    with pytest.raises(ValueError, match="other/abc"):
+        asyncio.run(inbound.process_object("bucket", "other/abc"))
+
+    # Then : 다른 주소의 채널로 넘기지 않는다
+    assert FakeSlack.last is None
+
+
+def test_정리_작업은_주소마다_원본을_훑고_포기한_원본은_받은_주소의_채널에_알린다(
+    monkeypatch,
+):
+    old = datetime.datetime.now(datetime.UTC) - datetime.timedelta(hours=1)
+    handled = []
+
+    async def process(bucket, key):
+        handled.append(key)
+
+    monkeypatch.setenv("EASYS_MAIL_SLACK_CHANNEL_ID", EASYS_CHANNEL)
+
+    # When : 두 주소에 처리 안 된 원본과 횟수를 다 쓴 원본이 있으면
+    _reconcile(
+        monkeypatch,
+        [
+            {"Key": "ops/m1", "LastModified": old},
+            {"Key": "easys/m2", "LastModified": old},
+        ],
+        process,
+        given_up=[
+            {"ses_message_id": "a", "s3_key": "easys/a", "last_error": None},
+            {"ses_message_id": "b", "s3_key": "ops/b", "last_error": None},
+        ],
+    )
+
+    # Then : 두 주소의 원본을 모두 다시 처리하고, 포기 알림은 받은 주소의 채널에 남긴다
+    assert sorted(handled) == ["easys/m2", "ops/m1"]
+    assert [post["channel"] for post in FakeSlack.last.posts] == [
+        EASYS_CHANNEL,
+        CHANNEL,
+    ]
+
+
+def test_한_주소의_채널을_못_찾아도_다른_주소의_포기_알림은_나간다(monkeypatch):
+    async def process(bucket, key):
+        raise AssertionError(key)
+
+    monkeypatch.delenv("EASYS_MAIL_SLACK_CHANNEL_ID", raising=False)
+
+    # When : 이지스 채널이 설정되지 않았는데 두 주소에 횟수를 다 쓴 원본이 있으면
+    alerted = _reconcile(
+        monkeypatch,
+        [],
+        process,
+        given_up=[
+            {"ses_message_id": "a", "s3_key": "easys/a", "last_error": None},
+            {"ses_message_id": "b", "s3_key": "ops/b", "last_error": None},
+        ],
+    )
+
+    # Then : ops 원본은 알리고, 못 알린 이지스 원본은 다음 번에 다시 알리게 표시하지 않는다
+    assert [post["channel"] for post in FakeSlack.last.posts] == [CHANNEL]
+    assert alerted == ["b"]
