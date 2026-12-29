@@ -3,7 +3,8 @@
 
 메일 한 통은 ops_mail_message 한 행이고, 상대방 하나에 슬랙 스레드 하나는
 ops_mail_thread 한 행입니다. S3 에 들어온 받은 메일 원본의 처리 상태는
-ops_mail_inbox 에 따로 둡니다. 메일은 스레드를 모릅니다 -- 스레드는 상대방 주소로
+ops_mail_inbox 에 객체 키로 따로 둡니다. 한 메일이 여러 주소로 오면 SES 메시지 ID 가
+같은 원본이 주소마다 하나씩 들어옵니다. 메일은 스레드를 모릅니다 -- 스레드는 상대방 주소로
 찾습니다. 스레드가 열리기 전에 보낸 메일은 스레드를 열 때 첫 메시지에 보여줍니다.
 
 함수마다 커넥션을 열고 닫습니다. psycopg 는 동기라 이벤트 루프에서는
@@ -74,7 +75,7 @@ LEASE = timedelta(minutes=15)
 INSERT = f"""
 INSERT INTO ops_mail_message ({", ".join(COLUMNS)})
 VALUES ({", ".join(f"%({name})s" for name in COLUMNS)})
-ON CONFLICT (ses_message_id) DO NOTHING
+ON CONFLICT DO NOTHING
 """
 
 # 끝나지도, 포기를 알리지도 않은 원본. 포기를 알린 뒤에 올리면 "포기" 알림과
@@ -88,34 +89,34 @@ _RETRYABLE = f"{_UNFINISHED} AND i.attempts < {MAX_ATTEMPTS}"
 # 처음이면 넣고, 이미 있으면 다시 맡을 수 있고 다른 쪽이 맡은 지 LEASE 가
 # 지났을 때만 다시 맡는다. 맡았으면 몇 번째인지가 돌아온다.
 CLAIM = f"""
-INSERT INTO ops_mail_inbox AS i (ses_message_id, s3_key, attempts, claimed_at)
+INSERT INTO ops_mail_inbox AS i (s3_key, ses_message_id, attempts, claimed_at)
 VALUES (%s, %s, 1, now())
-ON CONFLICT (ses_message_id) DO UPDATE
+ON CONFLICT ON CONSTRAINT ops_mail_inbox_pkey DO UPDATE
 SET attempts = i.attempts + 1, claimed_at = now()
 WHERE {_RETRYABLE} AND i.claimed_at < now() - %s
 RETURNING attempts
 """
 
 FINISH = """
-UPDATE ops_mail_inbox SET processed_at = now() WHERE ses_message_id = %s
+UPDATE ops_mail_inbox SET processed_at = now() WHERE s3_key = %s
 """
 
 # 끝나지 않았는데 더 다시 하지 않을 원본 중 아직 알리지 않은 것: 횟수를 다 썼고
 # 마지막으로 맡은 쪽도 끝내지 못했다.
 GIVEN_UP = f"""
-SELECT ses_message_id, s3_key, last_error FROM ops_mail_inbox i
+SELECT s3_key, last_error FROM ops_mail_inbox i
 WHERE {_UNFINISHED}
   AND i.attempts >= {MAX_ATTEMPTS} AND i.claimed_at < now() - %s
 """
 
-MARK_ALERTED = "UPDATE ops_mail_inbox SET alerted_at = now() WHERE ses_message_id = %s"
+MARK_ALERTED = "UPDATE ops_mail_inbox SET alerted_at = now() WHERE s3_key = %s"
 
-FAIL = "UPDATE ops_mail_inbox SET last_error = %s WHERE ses_message_id = %s"
+FAIL = "UPDATE ops_mail_inbox SET last_error = %s WHERE s3_key = %s"
 
 # 정리 작업이 더 볼 필요 없는 원본: 다시 맡을 수 없는 것.
 SETTLED = f"""
-SELECT ses_message_id FROM ops_mail_inbox i
-WHERE i.ses_message_id = ANY(%s) AND NOT ({_RETRYABLE})
+SELECT s3_key FROM ops_mail_inbox i
+WHERE i.s3_key = ANY(%s) AND NOT ({_RETRYABLE})
 """
 
 FIND_THREAD = """
@@ -156,77 +157,77 @@ WHERE t.channel_id = %s AND t.thread_ts = %s
 """
 
 
-def settled(ses_message_ids: list[str]) -> set[str]:
+def settled(s3_keys: list[str]) -> set[str]:
     """원본 중 더 처리할 필요가 없는 것을 고릅니다.
 
     Args:
-        ses_message_ids: SES 메시지 ID (객체 키의 끝)
+        s3_keys: 원본 객체 키
 
     Returns:
-        set[str]: 처리가 끝났거나 횟수를 다 쓴 SES 메시지 ID
+        set[str]: 처리가 끝났거나 횟수를 다 쓴 원본의 객체 키
     """
     with connect() as conn:
-        rows = fetch_all(conn, SETTLED, (ses_message_ids,))
-    return {row["ses_message_id"] for row in rows}
+        rows = fetch_all(conn, SETTLED, (s3_keys,))
+    return {row["s3_key"] for row in rows}
 
 
 def given_up() -> list[dict[str, Any]]:
     """더 다시 처리하지 않는데 아직 알리지 않은 원본을 찾습니다.
 
     Returns:
-        list[dict[str, Any]]: ses_message_id, s3_key, 마지막으로 실패한
-            이유(last_error, 없을 수 있음)
+        list[dict[str, Any]]: s3_key, 마지막으로 실패한 이유(last_error, 없을 수 있음)
     """
     with connect() as conn:
         return fetch_all(conn, GIVEN_UP, (LEASE,))
 
 
-def fail(ses_message_id: str, error: str) -> None:
+def fail(s3_key: str, error: str) -> None:
     """원본 처리가 실패한 이유를 남깁니다.
 
     Args:
-        ses_message_id: SES 메시지 ID
+        s3_key: 원본 객체 키
         error: 실패한 이유
     """
     with connect() as conn:
-        conn.execute(FAIL, (error, ses_message_id))
+        conn.execute(FAIL, (error, s3_key))
 
 
-def mark_alerted(ses_message_id: str) -> None:
+def mark_alerted(s3_key: str) -> None:
     """포기한 원본을 알렸다고 표시합니다.
 
     Args:
-        ses_message_id: SES 메시지 ID
+        s3_key: 원본 객체 키
     """
     with connect() as conn:
-        conn.execute(MARK_ALERTED, (ses_message_id,))
+        conn.execute(MARK_ALERTED, (s3_key,))
 
 
-def claim(ses_message_id: str, s3_key: str) -> int | None:
+def claim(s3_key: str, ses_message_id: str) -> int | None:
     """받은 메일 원본 하나를 이쪽이 처리하겠다고 자리를 잡습니다.
 
     Args:
+        s3_key: 원본 객체 키
         ses_message_id: SES 메시지 ID (객체 키의 끝)
-        s3_key: 객체 키
 
     Returns:
         int | None: 맡았으면 몇 번째 시도인지. 이미 끝났거나, 다른 쪽이 처리 중이거나,
             횟수를 다 썼으면 None
     """
     with connect() as conn:
-        rows = fetch_all(conn, CLAIM, (ses_message_id, s3_key, LEASE))
+        rows = fetch_all(conn, CLAIM, (s3_key, ses_message_id, LEASE))
     return rows[0]["attempts"] if rows else None
 
 
-def finish(row: OpsMailRow) -> None:
+def finish(row: OpsMailRow, s3_key: str) -> None:
     """받은 메일을 남기고 원본 처리를 끝냈다고 표시합니다. 한 트랜잭션입니다.
 
     Args:
         row: 받은 메일 행
+        s3_key: 원본 객체 키
     """
     with connect() as conn:
         conn.execute(INSERT, asdict(row))
-        conn.execute(FINISH, (row.ses_message_id,))
+        conn.execute(FINISH, (s3_key,))
 
 
 def find_thread(channel_id: str, counterpart: str) -> str | None:

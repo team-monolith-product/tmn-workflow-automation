@@ -32,7 +32,7 @@ from slack_sdk.web.async_client import AsyncWebClient
 
 from api.s3 import list_objects
 from service.ops_mail import store
-from service.ops_mail.inbound import format_given_up, process_object, ses_message_id
+from service.ops_mail.inbound import format_given_up, process_object
 from service.ops_mail.mailbox import MAILBOXES, by_key
 
 load_dotenv()
@@ -61,10 +61,8 @@ async def reconcile(dry_run: bool) -> None:
     ]
     # 끝났거나 횟수를 다 쓴 것은 뺀다. 남은 것을 맡을지는 process_object 가 정한다
     # -- 다른 쪽이 처리 중이면 거기서 건너뛴다.
-    settled = await asyncio.to_thread(
-        store.settled, [ses_message_id(key) for key in keys]
-    )
-    missing = [key for key in keys if ses_message_id(key) not in settled]
+    settled = await asyncio.to_thread(store.settled, keys)
+    missing = [key for key in keys if key not in settled]
     print(f"ops 메일 원본 {len(keys)}개 중 미처리 {len(missing)}개")
 
     for key in missing:
@@ -94,7 +92,7 @@ async def reconcile(dry_run: bool) -> None:
                     channel=by_key(row["s3_key"]).channel,
                     text=format_given_up(row, bucket),
                 )
-                await asyncio.to_thread(store.mark_alerted, row["ses_message_id"])
+                await asyncio.to_thread(store.mark_alerted, row["s3_key"])
             except Exception as error:
                 print(f"ops 메일 포기 알림 실패 {row['s3_key']} {type(error).__name__}")
 

@@ -1,0 +1,14 @@
+-- 받은 메일 원본 하나는 S3 객체 키 하나다. 한 메일이 여러 메일 주소로 오면 SES 는
+-- 같은 메시지 ID 로 주소마다 다른 prefix 에 원본을 하나씩 넣는다. 메시지 ID 로
+-- 가리면 먼저 처리한 주소의 채널에만 올라가고 다른 채널에서는 빠진다. 원본 처리
+-- 상태는 객체 키로, 메일 기록은 채널마다 메시지 ID 로 가린다.
+
+SET LOCAL lock_timeout = '5s';
+
+ALTER TABLE ops_mail_inbox DROP CONSTRAINT ops_mail_inbox_pkey;
+ALTER TABLE ops_mail_inbox ADD PRIMARY KEY (s3_key);
+
+ALTER TABLE ops_mail_message DROP CONSTRAINT ops_mail_message_ses_message_id_key;
+ALTER TABLE ops_mail_message
+    ADD CONSTRAINT ops_mail_message_channel_ses_message_id_key
+    UNIQUE (channel_id, ses_message_id);

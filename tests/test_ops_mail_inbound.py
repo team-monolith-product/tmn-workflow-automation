@@ -130,9 +130,7 @@ def _reconcile(monkeypatch, objects, process, *, settled=(), given_up=()):
     alerted = []
 
     store = reconcile_ops_mail.store
-    monkeypatch.setattr(
-        store, "settled", lambda ids: {key.rsplit("/", 1)[-1] for key in settled}
-    )
+    monkeypatch.setattr(store, "settled", lambda keys: set(settled))
     monkeypatch.setattr(store, "given_up", lambda: list(given_up))
     monkeypatch.setattr(store, "mark_alerted", alerted.append)
 
@@ -161,16 +159,8 @@ def test_정리_작업은_횟수를_다_쓴_원본을_채널에_한_번_알린�
         [],
         process,
         given_up=[
-            {
-                "ses_message_id": "bad",
-                "s3_key": "ops/bad",
-                "last_error": "ValueError: 깨진 MIME",
-            },
-            {
-                "ses_message_id": "died",
-                "s3_key": "ops/died",
-                "last_error": None,
-            },
+            {"s3_key": "ops/bad", "last_error": "ValueError: 깨진 MIME"},
+            {"s3_key": "ops/died", "last_error": None},
         ],
     )
 
@@ -181,7 +171,7 @@ def test_정리_작업은_횟수를_다_쓴_원본을_채널에_한_번_알린�
     assert "ValueError: 깨진 MIME" in bad
     assert "s3://bucket/ops/bad" in bad
     assert "서버가 멈춤" in died
-    assert alerted == ["bad", "died"]
+    assert alerted == ["ops/bad", "ops/died"]
 
 
 def test_처리가_실패하면_이유를_남긴다(monkeypatch):
@@ -203,7 +193,7 @@ def test_처리가_실패하면_이유를_남긴다(monkeypatch):
         asyncio.run(inbound.process_object("bucket", "ops/abc"))
 
     # Then : 그 이유를 남겨 횟수를 다 쓰면 알림에 보이게 한다
-    assert failed == [("abc", "ValueError: 깨진 MIME")]
+    assert failed == [("ops/abc", "ValueError: 깨진 MIME")]
 
 
 def _inbound(monkeypatch, headers: dict[str, str], *, thread: str | None):
@@ -356,20 +346,26 @@ def test_받은_메일은_객체_키_prefix_의_주소_채널에_올리고_그_�
     assert inserted[0].channel_id == EASYS_CHANNEL
 
 
-def test_어느_주소의_prefix_도_아닌_원본은_어느_채널에도_올리지_않는다(monkeypatch):
+def test_어느_주소의_prefix_도_아닌_원본은_자리를_잡지_않고_어느_채널에도_올리지_않는다(
+    monkeypatch,
+):
     monkeypatch.setenv("OPS_MAIL_SLACK_CHANNEL_ID", CHANNEL)
     monkeypatch.setenv("SLACK_BOT_TOKEN", "xoxb-test")
     monkeypatch.setattr(inbound, "AsyncWebClient", FakeSlack)
     monkeypatch.setattr(inbound, "get_object", lambda bucket, key: raw_mail())
     FakeSlack.last = None
     fake_db(monkeypatch, inbound, thread=None)
-    monkeypatch.setattr(inbound.store, "fail", lambda ses_id, error: None)
+    claimed = []
+    monkeypatch.setattr(
+        inbound.store, "claim", lambda key, ses_id: claimed.append(key) or 1
+    )
 
     # When : 메일 주소의 prefix 가 아닌 곳의 원본을 처리하면
     with pytest.raises(ValueError, match="other/abc"):
         asyncio.run(inbound.process_object("bucket", "other/abc"))
 
-    # Then : 다른 주소의 채널로 넘기지 않는다
+    # Then : 수신함에 자리를 잡지 않고, 다른 주소의 채널로 넘기지도 않는다
+    assert claimed == []
     assert FakeSlack.last is None
 
 
@@ -393,8 +389,8 @@ def test_정리_작업은_주소마다_원본을_훑고_포기한_원본은_받�
         ],
         process,
         given_up=[
-            {"ses_message_id": "a", "s3_key": "easys/a", "last_error": None},
-            {"ses_message_id": "b", "s3_key": "ops/b", "last_error": None},
+            {"s3_key": "easys/a", "last_error": None},
+            {"s3_key": "ops/b", "last_error": None},
         ],
     )
 
@@ -418,11 +414,11 @@ def test_한_주소의_채널을_못_찾아도_다른_주소의_포기_알림은
         [],
         process,
         given_up=[
-            {"ses_message_id": "a", "s3_key": "easys/a", "last_error": None},
-            {"ses_message_id": "b", "s3_key": "ops/b", "last_error": None},
+            {"s3_key": "easys/a", "last_error": None},
+            {"s3_key": "ops/b", "last_error": None},
         ],
     )
 
     # Then : ops 원본은 알리고, 못 알린 이지스 원본은 다음 번에 다시 알리게 표시하지 않는다
     assert [post["channel"] for post in FakeSlack.last.posts] == [CHANNEL]
-    assert alerted == ["b"]
+    assert alerted == ["ops/b"]
