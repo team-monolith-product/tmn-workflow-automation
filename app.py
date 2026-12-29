@@ -21,6 +21,7 @@ from app.knowledge import register_knowledge_middleware
 from app.ops_mail import register_ops_mail_handlers
 from app.sms import register_sms_handlers
 from app.socket_mode_handler import AsyncImmediateAckSocketModeHandler
+from app.workevent_status import register_workevent_status_middleware
 from scheduler import start_scheduler
 from service.db import get_dsn
 
@@ -60,6 +61,7 @@ register_general_handlers(app)
 # 리스너가 아니라 미들웨어다. 대표 봇에 이미 message 리스너가 있어서
 # 리스너를 추가하면 Bolt 디스패치가 둘 중 하나에서 멈춘다.
 register_knowledge_middleware(app)
+register_workevent_status_middleware(app)
 # 발송 승인 버튼. 초안은 도구가 올리고, 실제 발송은 이 핸들러가 한다.
 # [수정] 피드백은 초안을 쓴 에이전트에게 되돌린다 — 콜백을 여기서 주입하는 것은
 # 에이전트 진입점을 아는 곳이 여기뿐이고, sms 가 general 을 부르면 순환하기 때문이다.
