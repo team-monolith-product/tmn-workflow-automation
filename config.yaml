@@ -258,3 +258,13 @@ scheduled_jobs:
       hour: 0
       minute: 10
     business_day_only: false
+
+  - name: sync_revenue_ledger_once_20261230
+    module: scripts.sync_revenue_ledger
+    function: main
+    cron:
+      year: 2026
+      month: 12
+      day: 30
+      hour: 11
+      minute: 18
