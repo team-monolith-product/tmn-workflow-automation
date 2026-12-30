@@ -99,8 +99,9 @@ def format_report(
     years = sorted(set(before) | set(after), reverse=True)
     issued_count = sum(row["issued_count"] for row in after.values())
     planned_count = sum(row["planned_count"] for row in after.values())
+    local_time = completed_at.astimezone(KST)
     lines = [
-        f"매출장 반영 {completed_at.astimezone(KST):%m-%d %H:%M} · 발행 {issued_count}건 · 예정 {planned_count}건"
+        f"매출장 반영 {local_time:%m-%d %H:%M} · 발행 {issued_count}건 · 예정 {planned_count}건"
     ]
     empty = {"issued": 0, "issued_count": 0, "planned": 0, "planned_count": 0}
     for year in years:
@@ -111,7 +112,7 @@ def format_report(
         planned = delta(
             new["planned"], old["planned"], new["planned_count"] - old["planned_count"]
         )
-        if issued == planned == "변동 없음" and year != years[0]:
+        if issued == planned == "변동 없음" and year not in (years[0], local_time.year):
             continue
         lines.append(
             f"{year} 발행 {eok(new['issued'])} ({issued}) · 예정 {eok(new['planned'])} ({planned})"

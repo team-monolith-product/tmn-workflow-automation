@@ -4,7 +4,7 @@ from decimal import Decimal
 import pytest
 
 from revenue_fixture import (
-    TABS,
+    HEADER_2026,
     normalized_rows,
     sheet_response,
 )
@@ -171,21 +171,33 @@ def test_fetch_failure_propagates(monkeypatch):
 
 
 def test_fetch_normalizes_all_ranges_in_one_request(monkeypatch):
-    monkeypatch.setattr("service.revenue.normalize.TABS", TABS)
     calls = []
 
     def fake_batch(spreadsheet_id, ranges, **kwargs):
         calls.append((spreadsheet_id, ranges, kwargs))
-        return sheet_response()
+        response = sheet_response()
+        ledger_25, ledger_26, master = response["valueRanges"]
+        ledger_27 = {"values": [HEADER_2026, ledger_26["values"][-1]]}
+        return {"valueRanges": [{}, {}, ledger_25, ledger_26, ledger_27, master]}
 
     monkeypatch.setattr(
         "service.revenue.normalize.get_spreadsheet_values_batch", fake_batch
     )
-    assert fetch_rows() == normalized_rows()
+    rows, warnings = fetch_rows()
+    expected, expected_warnings = normalized_rows()
+    assert rows == [*expected, {**expected[-1], "year": 2027}]
+    assert warnings == expected_warnings
     assert len(calls) == 1
     spreadsheet_id, ranges, options = calls[0]
     assert spreadsheet_id == SPREADSHEET_ID
-    assert ranges == ["'25년 매출장'!A:K", "'26년 매출장(신)'!A:K", "'분류마스터'!A:L"]
+    assert ranges == [
+        "'23년 매출장'!A:K",
+        "'24년 매출장'!A:K",
+        "'25년 매출장'!A:K",
+        "'26년 매출장'!A:K",
+        "'27년 매출장'!A:K",
+        "'분류마스터'!A:L",
+    ]
     assert options == {
         "account": "GOOGLE_SERVICE_ACCOUNT_JSON",
         "value_render_option": "UNFORMATTED_VALUE",
