@@ -112,7 +112,7 @@ COMPLETED_AT = datetime(2026, 9, 14, 0, 10, tzinfo=KST)
 
 def totals(**years):
     return {
-        year: {
+        int(year): {
             "issued": Decimal(issued),
             "issued_count": issued_count,
             "planned": Decimal(planned),
@@ -206,17 +206,21 @@ def test_report_shows_day_over_day_change_per_year():
     ]
 
 
-def test_report_keeps_latest_year_even_without_change_and_lists_new_years():
+def test_report_keeps_current_and_latest_years_even_without_change():
     before = totals(**{"2026": (100, 1, 0, 0)})
     after = totals(**{"2027": (50, 1, 0, 0), "2026": (100, 1, 0, 0)})
     text = batch.format_report(before, after, COMPLETED_AT, [])
     assert text.splitlines()[1:] == [
         "2027 발행 0.00억 (+50원 · +1건) · 예정 0.00억 (변동 없음)",
+        "2026 발행 0.00억 (변동 없음) · 예정 0.00억 (변동 없음)",
     ]
     unchanged = batch.format_report(after, after, COMPLETED_AT, [])
     assert unchanged.splitlines()[1:] == [
         "2027 발행 0.00억 (변동 없음) · 예정 0.00억 (변동 없음)",
+        "2026 발행 0.00억 (변동 없음) · 예정 0.00억 (변동 없음)",
     ]
+    new_year = batch.format_report(after, after, COMPLETED_AT.replace(year=2027), [])
+    assert new_year.splitlines()[1:] == unchanged.splitlines()[1:2]
 
 
 def test_report_truncates_warnings_to_five():
