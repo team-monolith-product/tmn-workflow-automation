@@ -358,12 +358,19 @@ def test_비공개_주소의_받은_메일과_스레드는_비공개로_남긴�
     asyncio.run(inbound.process_object("bucket", "ops/abc"))
     asyncio.run(inbound.process_object("bucket", "easys/abc"))
 
-    # Then : 이지스 채널의 메일과 스레드만 비공개로 남는다
-    assert {row.channel_id: row.private for row in inserted} == {
-        CHANNEL: False,
-        EASYS_CHANNEL: True,
-    }
+    # Then : 이지스 채널의 메일과 스레드만 비공개로 남고, 그 메일은 본문을 남기지 않는다
+    rows = {row.channel_id: row for row in inserted}
+    assert rows[CHANNEL].private is False
+    assert "견적 부탁드립니다" in rows[CHANNEL].body_text
+    assert rows[EASYS_CHANNEL].private is True
+    assert rows[EASYS_CHANNEL].body_text == ""
     assert inbound.store.claimed_private == [(CHANNEL, False), (EASYS_CHANNEL, True)]
+    easys_texts = " ".join(
+        post["text"]
+        for post in FakeSlack.last.posts
+        if post["channel"] == EASYS_CHANNEL
+    )
+    assert "견적 부탁드립니다" in easys_texts
 
 
 def test_어느_주소의_prefix_도_아닌_원본은_자리를_잡지_않고_어느_채널에도_올리지_않는다(

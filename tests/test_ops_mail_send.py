@@ -847,8 +847,11 @@ def test_이지스_채널에서_만든_초안은_이지스_주소로_나가고_�
     (draft_id,) = ops_mail._DRAFTS
     _approve(app, slack, draft_id, channel=EASYS_CHANNEL)
 
-    # Then : 이지스 주소로 나가고, 보낸 메일도 그 주소의 비공개 메일로 남는다
+    # Then : 이지스 주소로 나가고, 보낸 메일도 그 주소의 비공개 메일로 남는다.
+    # 본문은 메일에만 담기고 DB 에는 남지 않는다
     (raw,) = sent
     assert mime.parse(raw).from_address == "easys@team-mono.com"
+    assert "삭제했습니다" in mime.parse(raw).body_text
     assert rows[0].from_address == "easys@team-mono.com"
     assert rows[0].private is True
+    assert rows[0].body_text == ""

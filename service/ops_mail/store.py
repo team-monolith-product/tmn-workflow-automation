@@ -95,6 +95,11 @@ ON CONFLICT DO NOTHING
 INSERT = _insert(COLUMNS)
 INSERT_PUBLIC = _insert(tuple(name for name in COLUMNS if name != "private"))
 
+
+def _insert_row(conn: Any, row: OpsMailRow) -> None:
+    conn.execute(INSERT if row.private else INSERT_PUBLIC, asdict(row))
+
+
 # 끝나지도, 포기를 알리지도 않은 원본. 포기를 알린 뒤에 올리면 "포기" 알림과
 # 메일이 엇갈린다. 아래 쿼리들은 표 별칭 i 로 이 조건을 함께 쓴다 -- 쿼리마다 따로
 # 적으면 한쪽만 고쳤을 때 정리 작업이 거르는 원본과 다시 맡는 원본이 어긋난다.
@@ -247,7 +252,7 @@ def finish(row: OpsMailRow, s3_key: str) -> None:
         s3_key: 원본 객체 키
     """
     with connect() as conn:
-        conn.execute(INSERT if row.private else INSERT_PUBLIC, asdict(row))
+        _insert_row(conn, row)
         conn.execute(FINISH, (s3_key,))
 
 
@@ -336,4 +341,4 @@ def insert(row: OpsMailRow) -> None:
         row: 남길 행
     """
     with connect() as conn:
-        conn.execute(INSERT if row.private else INSERT_PUBLIC, asdict(row))
+        _insert_row(conn, row)

@@ -278,10 +278,11 @@ def test_상대방_스레드인데_받은_메일_기록이_없으면_상대만_�
     assert other is None
 
 
-def test_스레드를_먼저_연_쪽이_이긴다(database):
+@pytest.mark.parametrize("private", [False, True])
+def test_스레드를_먼저_연_쪽이_이긴다(database, private):
     # When : 같은 상대의 스레드를 두 쪽이 차례로 등록하면
-    first = store.claim_thread(CHANNEL, "office@abc.kr", "ts-1", False)
-    second = store.claim_thread(CHANNEL, "office@abc.kr", "ts-2", False)
+    first = store.claim_thread(CHANNEL, "office@abc.kr", "ts-1", private)
+    second = store.claim_thread(CHANNEL, "office@abc.kr", "ts-2", private)
 
     # Then : 둘 다 먼저 연 스레드를 받는다
     assert first == second == "ts-1"
@@ -297,7 +298,10 @@ def test_비공개_주소의_메일과_스레드는_앱에는_보이고_지식�
     database, monkeypatch
 ):
     store.insert(_row("ops-1"))
-    store.insert(_row("easys-1", channel_id=EASYS_CHANNEL, private=True))
+    store.claim("easys/easys-1")
+    store.finish(
+        _row("easys-1", channel_id=EASYS_CHANNEL, private=True), "easys/easys-1"
+    )
     store.claim_thread(CHANNEL, "office@abc.kr", "ts-ops", False)
     store.claim_thread(EASYS_CHANNEL, "office@abc.kr", "ts-easys", True)
 
@@ -314,20 +318,14 @@ def test_비공개_주소의_메일과_스레드는_앱에는_보이고_지식�
     assert EASYS_CHANNEL not in threads
 
 
-def test_지식베이스_질의는_읽기_쓰기로_바꿔_비공개_행을_볼_수_없다(
+def test_지식베이스_질의는_읽기_전용_트랜잭션을_빠져나가_비공개_행을_풀_수_없다(
     database, monkeypatch
 ):
-    store.insert(_row("ops-1"))
     store.insert(_row("easys-1", channel_id=EASYS_CHANNEL, private=True))
 
-    # When : 표를 읽기 전에 트랜잭션을 읽기 쓰기로 바꾸려 하면
-    result = _knowledge(
-        monkeypatch,
-        "SELECT m.channel_id"
-        " FROM (SELECT set_config('transaction_read_only', 'off', true)) s,"
-        " ops_mail_message m",
-    )
+    # When : 질의가 트랜잭션을 끝내고 비공개 표시를 지운 뒤 다시 읽으면
+    _knowledge(monkeypatch, "COMMIT; UPDATE ops_mail_message SET private = false")
+    result = _knowledge(monkeypatch, "SELECT channel_id FROM ops_mail_message")
 
-    # Then : 질의가 실패하고 비공개 행은 나오지 않는다
-    assert result.startswith("질의가 실패했습니다")
+    # Then : 비공개 행은 여전히 나오지 않는다
     assert EASYS_CHANNEL not in result
