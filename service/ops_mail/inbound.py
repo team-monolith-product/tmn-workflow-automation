@@ -13,8 +13,8 @@ S3 에 저장된 받은 메일을 슬랙에 올리고 남깁니다.
 답장할 메일을 고를 때도 자동응답은 건너뜁니다. 메일링 리스트·대량 발송 메일은
 사람이 보낸 메일처럼 다룹니다.
 
-처리는 S3 객체 키 하나로 끝납니다. 검사 결과는 SES 가 원문 헤더에 붙이고,
-객체 키의 끝이 SES 메시지 ID 라 SNS 알림 본문이 따로 필요 없습니다.
+처리는 S3 객체 키 하나로 끝납니다. 검사 결과는 SES 가 원문 헤더에 붙이고, 받은 주소는
+객체 키의 prefix, SES 메시지 ID 는 키의 끝이라 SNS 알림 본문이 따로 필요 없습니다.
 """
 
 import asyncio
@@ -27,6 +27,7 @@ from slack_sdk.web.async_client import AsyncWebClient
 
 from api.s3 import get_object
 from service.ops_mail import mime, store
+from service.ops_mail.mailbox import Mailbox, by_key, ses_message_id
 from service.slack import escape
 
 KST = ZoneInfo("Asia/Seoul")
@@ -133,11 +134,6 @@ async def _open_thread(client: AsyncWebClient, channel: str, counterpart: str) -
     return thread_ts
 
 
-def ses_message_id(key: str) -> str:
-    """S3 객체 키의 끝이 SES 메시지 ID 입니다. 수신함은 이 값으로 원본을 가립니다."""
-    return key.rsplit("/", 1)[-1]
-
-
 async def process_object(bucket: str, key: str) -> None:
     """S3 에 저장된 받은 메일 하나를 슬랙에 올리고 남깁니다.
 
@@ -148,33 +144,36 @@ async def process_object(bucket: str, key: str) -> None:
 
     Args:
         bucket: 메일 원본 버킷
-        key: 객체 키. 끝이 SES 메시지 ID 입니다.
+        key: 객체 키. prefix 가 받은 주소이고 끝이 SES 메시지 ID 입니다.
+
+    Raises:
+        ValueError: 어느 메일 주소의 prefix 도 아님. 자리를 잡기 전에 던집니다
     """
-    ses_id = ses_message_id(key)
-    if await asyncio.to_thread(store.claim, ses_id, key) is None:
+    mailbox = by_key(key)
+    if await asyncio.to_thread(store.claim, key) is None:
         print(f"ops 메일 건너뜀(처리됐거나 처리 중) {key}")
         return
     try:
         await asyncio.wait_for(
-            _deliver(bucket, key, ses_id), DELIVER_TIMEOUT.total_seconds()
+            _deliver(bucket, key, mailbox), DELIVER_TIMEOUT.total_seconds()
         )
     except Exception as error:
         # 횟수를 다 쓰면 정리 작업이 이 이유를 채널에 알린다. 남기기마저 실패해도
         # 원래 실패를 가리지 않는다.
         reason = f"{type(error).__name__}: {error}"[:500]
         try:
-            await asyncio.to_thread(store.fail, ses_id, reason)
+            await asyncio.to_thread(store.fail, key, reason)
         except Exception as store_error:
             print(f"ops 메일 실패 이유 기록 실패 {key} {type(store_error).__name__}")
         raise
 
 
-async def _deliver(bucket: str, key: str, ses_id: str) -> None:
-    """원본을 읽어 상대방 스레드에 올리고, 다 올리면 남깁니다."""
+async def _deliver(bucket: str, key: str, mailbox: Mailbox) -> None:
+    """원본을 읽어 받은 주소 채널의 상대방 스레드에 올리고, 다 올리면 남깁니다."""
     raw = await asyncio.to_thread(get_object, bucket, key)
     # 첨부 디코딩과 HTML 파싱이 무거워 이벤트 루프에서 돌리지 않는다.
     mail = await asyncio.to_thread(mime.parse, raw)
-    channel_id = os.environ["OPS_MAIL_SLACK_CHANNEL_ID"]
+    channel_id = mailbox.channel
     counterpart = mail.reply_to_address
 
     # 보낸 사람 주소가 없는 원본(SES 가 수신 규칙을 만들 때 넣는 안내 등)은 답장할
@@ -207,17 +206,18 @@ async def _deliver(bucket: str, key: str, ses_id: str) -> None:
         store.OpsMailRow(
             direction="in",
             message_id=mail.message_id,
-            ses_message_id=ses_id,
+            ses_message_id=ses_message_id(key),
             counterpart=counterpart,
             from_address=mail.from_address,
             to_addresses=mail.to_addresses,
             subject=mail.subject,
-            body_text=mail.body_text,
+            body_text=mailbox.recorded_body(mail.body_text),
             references_ids=mail.references_ids,
             channel_id=channel_id,
             sent_by=None,
             auto_reply=mail.auto_reply,
             received_at=mail.received_at,
         ),
+        key,
     )
     print(f"ops 메일 수신 {counterpart} {mail.message_id} → {thread_ts}")

@@ -1,9 +1,10 @@
 """ops@ 메일 store 의 SQL 을 실제 Postgres 에 돌려보는 테스트
 
 OPS_MAIL_TEST_DATABASE_URL 이 없으면 건너뜁니다. 테스트마다 스키마를 새로 만들어
-007 마이그레이션을 적용하고, 끝나면 지웁니다.
+ops 메일 마이그레이션을 적용하고, 끝나면 지웁니다.
 """
 
+import asyncio
 import os
 from datetime import UTC, datetime
 from pathlib import Path
@@ -14,8 +15,9 @@ import pytest
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
 
+from ops_mail_fakes import EASYS_CHANNEL, FakeSlack, raw_mail
 from service.db import connect, fetch_all
-from service.ops_mail import store
+from service.ops_mail import inbound, store
 
 CHANNEL = "C_OPS"
 
@@ -33,13 +35,10 @@ def database(monkeypatch):
             make_conninfo(dsn, options=f"-c search_path={schema}"),
         )
         try:
+            migrations = Path(__file__).resolve().parents[1] / "migrations/knowledge"
             with connect() as conn:
-                conn.execute(
-                    (
-                        Path(__file__).resolve().parents[1]
-                        / "migrations/knowledge/007_ops_mail.sql"
-                    ).read_text()
-                )
+                for name in ("007_ops_mail.sql", "011_ops_mail_s3_key.sql"):
+                    conn.execute((migrations / name).read_text())
             yield
         finally:
             admin.execute(
@@ -47,13 +46,13 @@ def database(monkeypatch):
             )
 
 
-def _age_claim(ses_message_id: str, interval: str) -> None:
+def _age_claim(s3_key: str, interval: str) -> None:
     """맡은 시각을 과거로 돌립니다."""
     with connect() as conn:
         conn.execute(
             "UPDATE ops_mail_inbox SET claimed_at = now() - %s::interval"
-            " WHERE ses_message_id = %s",
-            (interval, ses_message_id),
+            " WHERE s3_key = %s",
+            (interval, s3_key),
         )
 
 
@@ -76,75 +75,127 @@ def _row(ses_message_id: str, **overrides) -> store.OpsMailRow:
 
 def test_원본은_자리를_잡은_동안_다시_맡지_못하고_횟수를_다_쓰면_멈춘다(database):
     # When : 처음 맡고, 바로 다시 맡으려 하고, 자리를 잡은 지 오래된 뒤 다시 맡으면
-    first = store.claim("m1", "ops/m1")
-    during_lease = store.claim("m1", "ops/m1")
+    first = store.claim("ops/m1")
+    during_lease = store.claim("ops/m1")
     attempts = [first]
     for _ in range(3):
-        _age_claim("m1", "1 hour")
-        attempts.append(store.claim("m1", "ops/m1"))
+        _age_claim("ops/m1", "1 hour")
+        attempts.append(store.claim("ops/m1"))
 
     # Then : 자리를 잡은 동안은 못 맡고, 세 번까지만 맡는다
     assert during_lease is None
     assert attempts == [1, 2, 3, None]
-    assert store.settled(["m1", "other"]) == {"m1"}
+    assert store.settled(["ops/m1", "ops/other"]) == {"ops/m1"}
 
 
 def test_끝낸_원본은_다시_맡지_않고_메일_기록과_끝_표시가_함께_남는다(database):
-    store.claim("m1", "ops/m1")
+    store.claim("ops/m1")
 
     # When : 처리를 끝내고 나서 시간이 지나 다시 맡으려 하면
-    store.finish(_row("m1"))
-    _age_claim("m1", "1 hour")
+    store.finish(_row("m1"), "ops/m1")
+    _age_claim("ops/m1", "1 hour")
 
     # Then : 다시 맡지 않는다
-    assert store.claim("m1", "ops/m1") is None
+    assert store.claim("ops/m1") is None
     with connect() as conn:
         assert len(fetch_all(conn, "SELECT * FROM ops_mail_message")) == 1
 
 
 def test_끝내기가_실패하면_메일_기록도_남지_않는다(database, monkeypatch):
-    store.claim("m1", "ops/m1")
+    store.claim("ops/m1")
     # 메일 기록은 들어간 뒤, 끝 표시가 실패하게 한다
     monkeypatch.setattr(
-        store, "FINISH", "UPDATE ops_mail_inbox SET nope = 1 WHERE ses_message_id = %s"
+        store, "FINISH", "UPDATE ops_mail_inbox SET nope = 1 WHERE s3_key = %s"
     )
 
     # When : 끝내기의 두 번째 단계가 실패하면
     with pytest.raises(psycopg.errors.UndefinedColumn):
-        store.finish(_row("m1"))
+        store.finish(_row("m1"), "ops/m1")
 
     # Then : 먼저 넣은 메일 기록도 함께 되돌아가, 다시 맡을 때 중복으로 남지 않는다
-    assert store.settled(["m1"]) == set()
+    assert store.settled(["ops/m1"]) == set()
     with connect() as conn:
         assert fetch_all(conn, "SELECT * FROM ops_mail_message") == []
 
 
 def test_포기한_원본은_한_번만_알리고_다시_맡지_않는다(database):
     for ses_id in ("tried", "running"):
-        store.claim(ses_id, f"ops/{ses_id}")
+        store.claim(f"ops/{ses_id}")
     # 세 번 맡아 끝내지 못한 원본
     for _ in range(2):
-        _age_claim("tried", "1 hour")
-        store.claim("tried", "ops/tried")
-    store.fail("tried", "ValueError: 깨진 MIME")
-    _age_claim("tried", "1 hour")
+        _age_claim("ops/tried", "1 hour")
+        store.claim("ops/tried")
+    store.fail("ops/tried", "ValueError: 깨진 MIME")
+    _age_claim("ops/tried", "1 hour")
     # 한 번만 맡고 오래 지난 원본은 횟수가 남아 정리 작업이 다시 맡는다
-    _age_claim("running", "2 days")
+    _age_claim("ops/running", "2 days")
 
     # When : 포기한 원본을 찾고, 알렸다고 표시한 뒤 다시 찾으면
     given_up = store.given_up()
     for row in given_up:
-        store.mark_alerted(row["ses_message_id"])
+        store.mark_alerted(row["s3_key"])
 
     # Then : 횟수를 다 쓴 원본만 이유와 함께 한 번 나오고, 알린 원본은 정리 작업이
     #        거르며 누가 다시 불러도 맡지 못한다
-    assert [(r["ses_message_id"], r["last_error"]) for r in given_up] == [
-        ("tried", "ValueError: 깨진 MIME")
+    assert [(r["s3_key"], r["last_error"]) for r in given_up] == [
+        ("ops/tried", "ValueError: 깨진 MIME")
     ]
     assert store.given_up() == []
-    assert store.settled(["tried", "running"]) == {"tried"}
-    assert store.claim("tried", "ops/tried") is None
-    assert store.claim("running", "ops/running") == 2
+    assert store.settled(["ops/tried", "ops/running"]) == {"ops/tried"}
+    assert store.claim("ops/tried") is None
+    assert store.claim("ops/running") == 2
+
+
+def test_한_메일이_두_주소로_오면_원본마다_따로_맡고_채널마다_남긴다(database):
+    # When : 같은 SES 메시지 ID 의 원본이 ops 와 easys 에 들어와 ops 쪽을 먼저 끝내면
+    ops = store.claim("ops/x")
+    easys = store.claim("easys/x")
+    store.finish(_row("x"), "ops/x")
+    after_ops = store.settled(["ops/x", "easys/x"])
+    store.finish(_row("x", channel_id=EASYS_CHANNEL), "easys/x")
+
+    # Then : 둘 다 처음 맡고, 끝낸 원본만 끝난 것으로 쳐서 다른 쪽은 정리 작업이
+    #        다시 맡을 수 있으며, 두 채널에 메일 기록이 하나씩 남는다
+    assert (ops, easys) == (1, 1)
+    assert after_ops == {"ops/x"}
+    with connect() as conn:
+        rows = fetch_all(conn, "SELECT channel_id FROM ops_mail_message ORDER BY 1")
+    assert [row["channel_id"] for row in rows] == [EASYS_CHANNEL, CHANNEL]
+
+
+def test_한_메일이_두_주소로_오면_두_채널에_다_올리고_둘_다_끝낸다(
+    database, monkeypatch
+):
+    posted = []
+
+    class _Slack(FakeSlack):
+        async def chat_postMessage(self, **kwargs):
+            posted.append(kwargs["channel"])
+            return await super().chat_postMessage(**kwargs)
+
+    monkeypatch.setenv("OPS_MAIL_SLACK_CHANNEL_ID", CHANNEL)
+    monkeypatch.setenv("EASYS_MAIL_SLACK_CHANNEL_ID", EASYS_CHANNEL)
+    monkeypatch.setenv("SLACK_BOT_TOKEN", "xoxb-test")
+    monkeypatch.setattr(inbound, "AsyncWebClient", _Slack)
+    monkeypatch.setattr(inbound, "get_object", lambda bucket, key: raw_mail())
+
+    # When : SES 가 같은 메시지 ID 로 ops/ 와 easys/ 에 원본을 하나씩 넣으면
+    asyncio.run(inbound.process_object("bucket", "ops/x"))
+    asyncio.run(inbound.process_object("bucket", "easys/x"))
+
+    # Then : 두 채널에 모두 올리고, 두 원본 모두 끝나 정리 작업이 다시 맡지 않는다
+    assert set(posted) == {CHANNEL, EASYS_CHANNEL}
+    assert store.settled(["ops/x", "easys/x"]) == {"ops/x", "easys/x"}
+
+
+def test_같은_채널에_같은_메일을_다시_남겨도_한_번만_남는다(database):
+    # When : 같은 SES 메시지 ID 의 메일을 같은 채널에 두 번 남기면
+    store.insert(_row("x"))
+    store.insert(_row("x"))
+
+    # Then : 한 행만 남는다
+    with connect() as conn:
+        assert len(fetch_all(conn, "SELECT * FROM ops_mail_message")) == 1
 
 
 def test_답장은_그_상대에게서_마지막으로_받은_사람이_쓴_메일에_건다(database):

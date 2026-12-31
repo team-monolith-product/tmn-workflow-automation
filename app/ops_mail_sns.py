@@ -1,5 +1,5 @@
 """
-ops@team-mono.com 으로 온 메일을 받는 SNS 웹훅입니다.
+메일 주소(service/ops_mail/mailbox.py)로 온 메일을 받는 SNS 웹훅입니다.
 
     외부 → ops@team-mono.com → (구글 라우팅) → ops@in.team-mono.com
     → SES 수신 규칙 → S3 원본 저장 + SNS 알림 → 여기

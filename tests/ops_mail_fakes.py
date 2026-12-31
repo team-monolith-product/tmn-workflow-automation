@@ -3,8 +3,11 @@
 from email.message import EmailMessage
 
 from service.ops_mail import mime
+from service.ops_mail.mailbox import MAILBOXES
 
 CHANNEL = "C_OPS"
+EASYS_CHANNEL = "C_EASYS"
+OPS = next(m for m in MAILBOXES if m.prefix == "ops/")
 
 
 def raw_mail(headers: dict[str, str] | None = None) -> bytes:
@@ -71,14 +74,14 @@ def fake_db(
     inserted = []
     claimed = []
 
-    def finish(row):
+    def finish(row, key):
         inserted.append(row)
 
     def claim_thread(channel, counterpart, ts):
         claimed.append((counterpart, ts))
         return claimed_by or ts
 
-    monkeypatch.setattr(module.store, "claim", lambda ses_id, key: attempt)
+    monkeypatch.setattr(module.store, "claim", lambda key: attempt)
     monkeypatch.setattr(module.store, "finish", finish)
     monkeypatch.setattr(module.store, "find_thread", lambda channel, cp: thread)
     monkeypatch.setattr(module.store, "reply_target", lambda c, t: target)
