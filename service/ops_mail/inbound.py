@@ -18,7 +18,6 @@ S3 에 저장된 받은 메일을 슬랙에 올리고 남깁니다.
 """
 
 import asyncio
-import functools
 import os
 from datetime import timedelta
 from typing import Any
@@ -131,10 +130,11 @@ async def _open_thread(
         channel=channel, text=format_thread_root(counterpart, sent)
     )
     thread_ts = await asyncio.to_thread(
-        functools.partial(store.claim_thread, private=mailbox.private),
+        store.claim_thread,
         channel,
         counterpart,
         response["ts"],
+        private=mailbox.private,
     )
     if thread_ts != response["ts"]:
         await client.chat_delete(channel=channel, ts=response["ts"])

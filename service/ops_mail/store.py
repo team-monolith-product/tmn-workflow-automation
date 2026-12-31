@@ -10,12 +10,11 @@ ops_mail_inbox 에 객체 키로 따로 둡니다. 한 메일의 envelope 에 �
 보낸 메일은 스레드를 열 때 첫 메시지에 보여줍니다.
 
 함수마다 커넥션을 열고 닫습니다. psycopg 는 동기라 이벤트 루프에서는
-asyncio.to_thread 로 부릅니다. 읽기 쓰기 트랜잭션으로 엽니다 -- 읽기 전용으로 열면
-비공개 주소의 행이 보이지 않습니다(012_ops_mail_private.sql).
+asyncio.to_thread 로 부릅니다. 읽기 전용 트랜잭션으로 열지 않습니다. 비공개 주소의
+행이 보이지 않아 답장 대상을 못 찾고 새 메일 흐름으로 빠집니다(012_ops_mail_private.sql).
 
-비공개 주소의 행은 지식베이스 질의 도구에서 가리고, 본문은 남기지 않습니다. 행
-보안은 질의 도구의 읽기 전용 트랜잭션에만 걸리고, 앱 프로세스 안에서 도는 코드(슬랙
-봇의 execute_python)는 읽기 쓰기로 붙어 지나치기 때문입니다.
+비공개 주소의 행은 본문을 남기지 않습니다. 앱 프로세스 안에서 도는 코드(슬랙 봇의
+execute_python)는 읽기 쓰기 트랜잭션으로 붙어 행 보안을 지나치기 때문입니다.
 """
 
 from dataclasses import asdict, dataclass, fields
@@ -41,7 +40,7 @@ class OpsMailRow:
     references_ids: list[str]
     channel_id: str
     sent_by: str | None
-    # 비공개 채널 주소의 메일. 기본값을 두지 않는다 -- 빠뜨리면 공개로 남는다.
+    # 행을 만드는 자리가 빠뜨렸을 때 비공개 주소의 행이 공개로 남지 않도록 기본값을 두지 않음
     private: bool
     # 부재중 같은 자동응답. 답장할 메일을 고를 때 건너뛴다.
     auto_reply: bool = False
@@ -95,9 +94,9 @@ ON CONFLICT DO NOTHING
 
 
 # TODO: 012 적용 뒤 INSERT_PUBLIC, CLAIM_THREAD_PUBLIC 을 지우고 늘 private 를 넣는다.
-# private 열은 012 뒤에만 있다. 비공개 주소로 받는 수신 규칙과 그 주소로 보내는
-# 권한(ses:FromAddress)이 모두 ped-terraform 에서 012 뒤에 반영되어, 012 앞에는
-# 비공개 행이 생기지 않는다.
+# private 열은 012 뒤에만 있다. ped-terraform 의 비공개 주소 수신 규칙과 발송
+# 권한(ses:FromAddress)은 012 뒤에 반영해야 한다. 그 전에 비공개 행이 들어오면
+# INSERT 가 private 열이 없어 실패한다.
 INSERT = _insert(COLUMNS)
 INSERT_PUBLIC = _insert(tuple(name for name in COLUMNS if name != "private"))
 

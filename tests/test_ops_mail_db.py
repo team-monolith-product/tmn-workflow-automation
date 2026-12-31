@@ -294,7 +294,7 @@ def test_스레드를_먼저_연_쪽이_이긴다(database, private):
 
 
 def _knowledge(monkeypatch, text: str) -> str:
-    """지식베이스 질의 도구와 같은 경로로 묻습니다. 질의 기록 표는 이 스키마에 없습니다."""
+    """질의 기록 표는 이 스키마에 없습니다."""
     monkeypatch.setattr(query, "_log_query", lambda *args: None)
     return query.run_query(text, "tester", "test")
 

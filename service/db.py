@@ -35,8 +35,7 @@ def connect(
     Args:
         dsn: 접속 문자열. 생략하면 KNOWLEDGE_DATABASE_URL을 씁니다.
         read_only: True면 트랜잭션을 READ ONLY로 엽니다. 적재와 질의가 같은
-            롤로 접속하므로 권한으로는 갈리지 않고, ops_mail 의 비공개 행은
-            READ ONLY 트랜잭션에서 보이지 않습니다. 생략하면 psycopg가
+            롤로 접속하므로 권한으로는 갈리지 않습니다. 생략하면 psycopg가
             BEGIN에 아무 모드도 붙이지 않아 서버 기본값을 따릅니다.
 
     Yields:

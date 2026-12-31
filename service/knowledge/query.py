@@ -133,9 +133,6 @@ def run_query(
     started = time.monotonic()
     try:
         with connect(read_only=True) as conn:
-            # 이름 있는 커서는 문장 하나만 받는다. 질의가 COMMIT 으로 읽기 전용
-            # 트랜잭션을 끝내고 쓰기를 하지 못하도록 함 (012_ops_mail_private.sql 의
-            # 비공개 행 정책이 이 트랜잭션 모드로 행을 가린다)
             with conn.cursor(name="knowledge_query") as cur:
                 cur.itersize = FETCH_SIZE
                 cur.execute(sql)
