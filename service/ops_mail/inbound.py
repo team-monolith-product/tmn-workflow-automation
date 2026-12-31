@@ -219,7 +219,7 @@ async def _deliver(bucket: str, key: str, mailbox: Mailbox) -> None:
             from_address=mail.from_address,
             to_addresses=mail.to_addresses,
             subject=mail.subject,
-            body_text=mail.body_text,
+            body_text=mailbox.recorded_body(mail.body_text),
             references_ids=mail.references_ids,
             channel_id=channel_id,
             sent_by=None,
