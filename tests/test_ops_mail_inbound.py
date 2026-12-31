@@ -346,7 +346,9 @@ def test_받은_메일은_객체_키_prefix_의_주소_채널에_올리고_그_�
     assert inserted[0].channel_id == EASYS_CHANNEL
 
 
-def test_비공개_주소의_받은_메일과_스레드는_비공개로_남긴다(monkeypatch):
+def test_비공개_주소의_받은_메일은_본문을_채널에만_올리고_행과_스레드를_비공개로_남긴다(
+    monkeypatch,
+):
     monkeypatch.setenv("OPS_MAIL_SLACK_CHANNEL_ID", CHANNEL)
     monkeypatch.setenv("EASYS_MAIL_SLACK_CHANNEL_ID", EASYS_CHANNEL)
     monkeypatch.setenv("SLACK_BOT_TOKEN", "xoxb-test")

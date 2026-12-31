@@ -321,11 +321,13 @@ def test_비공개_주소의_메일과_스레드는_앱에는_보이고_지식�
 def test_지식베이스_질의는_읽기_전용_트랜잭션을_빠져나가_비공개_행을_풀_수_없다(
     database, monkeypatch
 ):
+    store.insert(_row("ops-1"))
     store.insert(_row("easys-1", channel_id=EASYS_CHANNEL, private=True))
 
     # When : 질의가 트랜잭션을 끝내고 비공개 표시를 지운 뒤 다시 읽으면
     _knowledge(monkeypatch, "COMMIT; UPDATE ops_mail_message SET private = false")
     result = _knowledge(monkeypatch, "SELECT channel_id FROM ops_mail_message")
 
-    # Then : 비공개 행은 여전히 나오지 않는다
+    # Then : 공개 행만 나오고 비공개 행은 여전히 나오지 않는다
+    assert CHANNEL in result
     assert EASYS_CHANNEL not in result

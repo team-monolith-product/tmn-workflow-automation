@@ -90,8 +90,9 @@ ON CONFLICT DO NOTHING
 
 
 # TODO: 011 적용 뒤 INSERT_PUBLIC, CLAIM_THREAD_PUBLIC 을 지우고 늘 private 를 넣는다.
-# private 열은 011 뒤에만 있고, 비공개 주소의 메일은 그 수신 규칙(ped-terraform)이
-# 011 뒤에 반영되어 011 앞에는 들어오지 않는다.
+# private 열은 011 뒤에만 있다. 비공개 주소로 받는 수신 규칙과 그 주소로 보내는
+# 권한(ses:FromAddress)이 모두 ped-terraform 에서 011 뒤에 반영되어, 011 앞에는
+# 비공개 행이 생기지 않는다.
 INSERT = _insert(COLUMNS)
 INSERT_PUBLIC = _insert(tuple(name for name in COLUMNS if name != "private"))
 
