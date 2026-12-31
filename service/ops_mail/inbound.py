@@ -115,19 +115,26 @@ def format_given_up(row: dict[str, Any], bucket: str) -> str:
     )
 
 
-async def _open_thread(client: AsyncWebClient, channel: str, counterpart: str) -> str:
+async def _open_thread(
+    client: AsyncWebClient, mailbox: Mailbox, counterpart: str
+) -> str:
     """상대방 스레드를 열고 등록합니다.
 
     같은 상대의 메일 두 통이 동시에 들어오면(웹훅과 정리 작업은 다른 프로세스다)
     둘 다 스레드를 연다. 등록은 하나만 되니, 진 쪽은 자기가 연 것을 지우고
     이긴 스레드를 씁니다.
     """
+    channel = mailbox.channel
     sent = await asyncio.to_thread(store.sent_to, channel, counterpart)
     response = await client.chat_postMessage(
         channel=channel, text=format_thread_root(counterpart, sent)
     )
     thread_ts = await asyncio.to_thread(
-        store.claim_thread, channel, counterpart, response["ts"]
+        store.claim_thread,
+        channel,
+        counterpart,
+        response["ts"],
+        private=mailbox.private,
     )
     if thread_ts != response["ts"]:
         await client.chat_delete(channel=channel, ts=response["ts"])
@@ -184,7 +191,7 @@ async def _deliver(bucket: str, key: str, mailbox: Mailbox) -> None:
         thread_ts = await asyncio.to_thread(store.find_thread, channel_id, counterpart)
         # 자동응답은 이미 있는 스레드에만 단다. 없으면 기록만 남긴다.
         if thread_ts is None and not mail.auto_reply:
-            thread_ts = await _open_thread(client, channel_id, counterpart)
+            thread_ts = await _open_thread(client, mailbox, counterpart)
         if thread_ts:
             await client.chat_postMessage(
                 channel=channel_id,
@@ -211,12 +218,13 @@ async def _deliver(bucket: str, key: str, mailbox: Mailbox) -> None:
             from_address=mail.from_address,
             to_addresses=mail.to_addresses,
             subject=mail.subject,
-            body_text=mailbox.recorded_body(mail.body_text),
+            body_text=mail.body_text,
             references_ids=mail.references_ids,
             channel_id=channel_id,
             sent_by=None,
             auto_reply=mail.auto_reply,
             received_at=mail.received_at,
+            private=mailbox.private,
         ),
         key,
     )

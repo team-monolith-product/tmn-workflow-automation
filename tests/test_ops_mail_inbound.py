@@ -346,7 +346,9 @@ def test_받은_메일은_객체_키_prefix_의_주소_채널에_올리고_그_�
     assert inserted[0].channel_id == EASYS_CHANNEL
 
 
-def test_본문을_남기지_않는_주소의_받은_메일은_본문을_채널에만_올린다(monkeypatch):
+def test_비공개_주소의_받은_메일은_채널에_본문을_올리고_행과_스레드를_비공개로_남긴다(
+    monkeypatch,
+):
     monkeypatch.setenv("OPS_MAIL_SLACK_CHANNEL_ID", CHANNEL)
     monkeypatch.setenv("EASYS_MAIL_SLACK_CHANNEL_ID", EASYS_CHANNEL)
     monkeypatch.setenv("SLACK_BOT_TOKEN", "xoxb-test")
@@ -358,16 +360,18 @@ def test_본문을_남기지_않는_주소의_받은_메일은_본문을_채널�
     asyncio.run(inbound.process_object("bucket", "ops/abc"))
     asyncio.run(inbound.process_object("bucket", "easys/abc"))
 
-    # Then : 이지스 채널 글에는 본문이 있고, DB 에는 ops 메일만 본문이 남는다
+    # Then : 이지스 채널의 메일과 스레드만 비공개로 남고, 채널 글에는 본문이 있다
+    assert {row.channel_id: row.private for row in inserted} == {
+        CHANNEL: False,
+        EASYS_CHANNEL: True,
+    }
+    assert inbound.store.claimed_private == [(CHANNEL, False), (EASYS_CHANNEL, True)]
     easys_texts = " ".join(
         post["text"]
         for post in FakeSlack.last.posts
         if post["channel"] == EASYS_CHANNEL
     )
     assert "견적 부탁드립니다" in easys_texts
-    bodies = {row.channel_id: row.body_text for row in inserted}
-    assert "견적 부탁드립니다" in bodies[CHANNEL]
-    assert bodies[EASYS_CHANNEL] == ""
 
 
 def test_어느_주소의_prefix_도_아닌_원본은_자리를_잡지_않고_어느_채널에도_올리지_않는다(

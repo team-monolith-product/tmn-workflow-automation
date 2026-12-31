@@ -77,8 +77,11 @@ def fake_db(
     def finish(row, key):
         inserted.append(row)
 
-    def claim_thread(channel, counterpart, ts):
+    claimed_private = []
+
+    def claim_thread(channel, counterpart, ts, *, private):
         claimed.append((counterpart, ts))
+        claimed_private.append((channel, private))
         return claimed_by or ts
 
     monkeypatch.setattr(module.store, "claim", lambda key: attempt)
@@ -88,6 +91,7 @@ def fake_db(
     monkeypatch.setattr(module.store, "sent_to", lambda c, cp: list(sent_to or []))
     monkeypatch.setattr(module.store, "claim_thread", claim_thread)
     monkeypatch.setattr(module.store, "claimed", claimed, raising=False)
+    monkeypatch.setattr(module.store, "claimed_private", claimed_private, raising=False)
     return inserted
 
 
