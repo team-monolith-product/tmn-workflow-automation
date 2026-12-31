@@ -93,3 +93,8 @@ def by_key(key: str) -> Mailbox:
         if key.startswith(mailbox.prefix):
             return mailbox
     raise ValueError(f"어느 메일 주소의 원본인지 모릅니다: {key}")
+
+
+def ses_message_id(key: str) -> str:
+    """S3 객체 키의 끝이 SES 메시지 ID 입니다."""
+    return key.rsplit("/", 1)[-1]

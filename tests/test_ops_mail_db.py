@@ -75,12 +75,12 @@ def _row(ses_message_id: str, **overrides) -> store.OpsMailRow:
 
 def test_원본은_자리를_잡은_동안_다시_맡지_못하고_횟수를_다_쓰면_멈춘다(database):
     # When : 처음 맡고, 바로 다시 맡으려 하고, 자리를 잡은 지 오래된 뒤 다시 맡으면
-    first = store.claim("ops/m1", "m1")
-    during_lease = store.claim("ops/m1", "m1")
+    first = store.claim("ops/m1")
+    during_lease = store.claim("ops/m1")
     attempts = [first]
     for _ in range(3):
         _age_claim("ops/m1", "1 hour")
-        attempts.append(store.claim("ops/m1", "m1"))
+        attempts.append(store.claim("ops/m1"))
 
     # Then : 자리를 잡은 동안은 못 맡고, 세 번까지만 맡는다
     assert during_lease is None
@@ -89,20 +89,20 @@ def test_원본은_자리를_잡은_동안_다시_맡지_못하고_횟수를_다
 
 
 def test_끝낸_원본은_다시_맡지_않고_메일_기록과_끝_표시가_함께_남는다(database):
-    store.claim("ops/m1", "m1")
+    store.claim("ops/m1")
 
     # When : 처리를 끝내고 나서 시간이 지나 다시 맡으려 하면
     store.finish(_row("m1"), "ops/m1")
     _age_claim("ops/m1", "1 hour")
 
     # Then : 다시 맡지 않는다
-    assert store.claim("ops/m1", "m1") is None
+    assert store.claim("ops/m1") is None
     with connect() as conn:
         assert len(fetch_all(conn, "SELECT * FROM ops_mail_message")) == 1
 
 
 def test_끝내기가_실패하면_메일_기록도_남지_않는다(database, monkeypatch):
-    store.claim("ops/m1", "m1")
+    store.claim("ops/m1")
     # 메일 기록은 들어간 뒤, 끝 표시가 실패하게 한다
     monkeypatch.setattr(
         store, "FINISH", "UPDATE ops_mail_inbox SET nope = 1 WHERE s3_key = %s"
@@ -120,11 +120,11 @@ def test_끝내기가_실패하면_메일_기록도_남지_않는다(database, m
 
 def test_포기한_원본은_한_번만_알리고_다시_맡지_않는다(database):
     for ses_id in ("tried", "running"):
-        store.claim(f"ops/{ses_id}", ses_id)
+        store.claim(f"ops/{ses_id}")
     # 세 번 맡아 끝내지 못한 원본
     for _ in range(2):
         _age_claim("ops/tried", "1 hour")
-        store.claim("ops/tried", "tried")
+        store.claim("ops/tried")
     store.fail("ops/tried", "ValueError: 깨진 MIME")
     _age_claim("ops/tried", "1 hour")
     # 한 번만 맡고 오래 지난 원본은 횟수가 남아 정리 작업이 다시 맡는다
@@ -142,14 +142,14 @@ def test_포기한_원본은_한_번만_알리고_다시_맡지_않는다(databa
     ]
     assert store.given_up() == []
     assert store.settled(["ops/tried", "ops/running"]) == {"ops/tried"}
-    assert store.claim("ops/tried", "tried") is None
-    assert store.claim("ops/running", "running") == 2
+    assert store.claim("ops/tried") is None
+    assert store.claim("ops/running") == 2
 
 
 def test_한_메일이_두_주소로_오면_원본마다_따로_맡고_채널마다_남긴다(database):
     # When : 같은 SES 메시지 ID 의 원본이 ops 와 easys 에 들어와 ops 쪽을 먼저 끝내면
-    ops = store.claim("ops/x", "x")
-    easys = store.claim("easys/x", "x")
+    ops = store.claim("ops/x")
+    easys = store.claim("easys/x")
     store.finish(_row("x"), "ops/x")
     after_ops = store.settled(["ops/x", "easys/x"])
     store.finish(_row("x", channel_id=EASYS_CHANNEL), "easys/x")

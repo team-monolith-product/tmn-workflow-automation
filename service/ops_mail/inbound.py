@@ -30,7 +30,7 @@ from slack_sdk.web.async_client import AsyncWebClient
 
 from api.s3 import get_object
 from service.ops_mail import mime, store
-from service.ops_mail.mailbox import Mailbox, by_key
+from service.ops_mail.mailbox import Mailbox, by_key, ses_message_id
 from service.slack import escape
 
 KST = ZoneInfo("Asia/Seoul")
@@ -137,11 +137,6 @@ async def _open_thread(client: AsyncWebClient, channel: str, counterpart: str) -
     return thread_ts
 
 
-def ses_message_id(key: str) -> str:
-    """S3 객체 키의 끝이 SES 메시지 ID 입니다."""
-    return key.rsplit("/", 1)[-1]
-
-
 async def process_object(bucket: str, key: str) -> None:
     """S3 에 저장된 받은 메일 하나를 슬랙에 올리고 남깁니다.
 
@@ -158,7 +153,7 @@ async def process_object(bucket: str, key: str) -> None:
         ValueError: 어느 메일 주소의 prefix 도 아님. 자리를 잡기 전에 던집니다
     """
     mailbox = by_key(key)
-    if await asyncio.to_thread(store.claim, key, ses_message_id(key)) is None:
+    if await asyncio.to_thread(store.claim, key) is None:
         print(f"ops 메일 건너뜀(처리됐거나 처리 중) {key}")
         return
     try:

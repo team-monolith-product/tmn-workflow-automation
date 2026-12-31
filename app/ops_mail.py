@@ -319,7 +319,7 @@ async def _send_one(
     # 나가자마자 남긴다. 다 보낸 뒤에 몰아서 남기면, 그 사이에 멈췄을 때 나간 메일의
     # 기록이 빠진다.
     try:
-        await _record(draft, recipient, channel, message_id, ses_id, user)
+        await _record(draft, recipient, message_id, ses_id, user)
     except Exception as error:
         raise _Stopped(
             f"{who} 에게는 보냈지만 기록하지 못했습니다. ({type(error).__name__})"
@@ -347,7 +347,6 @@ def _build(
 async def _record(
     draft: Draft,
     recipient: str,
-    channel: str,
     message_id: str,
     ses_id: str,
     user: str,
@@ -365,7 +364,7 @@ async def _record(
             subject=draft.subject,
             body_text=draft.mailbox.recorded_body(draft.body),
             references_ids=draft.references_ids,
-            channel_id=channel,
+            channel_id=draft.mailbox.channel,
             sent_by=user,
         ),
     )

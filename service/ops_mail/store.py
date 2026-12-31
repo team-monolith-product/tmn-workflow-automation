@@ -17,6 +17,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from service.db import connect, fetch_all
+from service.ops_mail.mailbox import ses_message_id
 
 
 @dataclass(frozen=True)
@@ -73,6 +74,9 @@ COLUMNS = tuple(field.name for field in fields(OpsMailRow))
 MAX_ATTEMPTS = 3
 LEASE = timedelta(minutes=15)
 
+# TODO: 011 적용 뒤 ON CONFLICT ON CONSTRAINT ops_mail_message_channel_ses_message_id_key
+# 로 좁힌다. 011 앞 스키마에는 그 제약이 없어 target 을 적을 수 없다. target 이
+# 없으면 다른 unique 제약 위반도 조용히 넘어간다.
 INSERT = f"""
 INSERT INTO ops_mail_message ({", ".join(COLUMNS)})
 VALUES ({", ".join(f"%({name})s" for name in COLUMNS)})
@@ -203,19 +207,18 @@ def mark_alerted(s3_key: str) -> None:
         conn.execute(MARK_ALERTED, (s3_key,))
 
 
-def claim(s3_key: str, ses_message_id: str) -> int | None:
+def claim(s3_key: str) -> int | None:
     """받은 메일 원본 하나를 이쪽이 처리하겠다고 자리를 잡습니다.
 
     Args:
         s3_key: 원본 객체 키
-        ses_message_id: SES 메시지 ID (객체 키의 끝)
 
     Returns:
         int | None: 맡았으면 몇 번째 시도인지. 이미 끝났거나, 다른 쪽이 처리 중이거나,
             횟수를 다 썼으면 None
     """
     with connect() as conn:
-        rows = fetch_all(conn, CLAIM, (s3_key, ses_message_id, LEASE))
+        rows = fetch_all(conn, CLAIM, (s3_key, ses_message_id(s3_key), LEASE))
     return rows[0]["attempts"] if rows else None
 
 
