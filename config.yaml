@@ -107,6 +107,7 @@ scrum:
 
     - handle: "해커톤"
       channel_id: "C09277NGUET"
+      excluded_members: ["U07RP7U3FPU"]
       pr_warning: true
 
     - handle: "탐색"

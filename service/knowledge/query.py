@@ -20,7 +20,8 @@ SCHEMA_GUIDE = """
 - item(id, type, parent_id, data_source_id, external_id, url, title, author, source_created_at,
   source_updated_at, raw jsonb, raw_text, llm_text, char_len, metadata jsonb, indexed_at): 수집 항목.
   type은 slack_thread, notion_page, drive_sheet, file이다. 파일은 별도 행이며 parent_id가 원글의 item.id다.
-  파일의 title은 파일명, raw_text는 원본 문자층, llm_text는 이미지에서 판독한 글자다. metadata->>'file_state'가 처리 상태다. partial은 일부 항목 누락, truncated는 길이 제한을 뜻한다.
+  파일의 title은 파일명이다.
+  metadata->>'file_state'가 처리 상태다. partial은 일부 항목 누락, truncated는 길이 제한을 뜻한다.
   출처는 data_source_id로 연결해 enabled가 true인 항목을 조회한다.
   drive_sheet는 시트 단위이며 raw_text에 시트명·탭명·머리행이 있다.
   metadata->'tabs'에는 탭별 gid·columns가 있다. 셀 값은 read_sheet로 조회한다.
@@ -54,6 +55,7 @@ SCHEMA_GUIDE = """
 
 실행: SELECT·WITH·VALUES 단일 문장, 읽기 전용.
 검색에는 (lower(raw_text) LIKE '%검색어%' OR lower(llm_text) LIKE '%검색어%' OR lower(title) LIKE '%검색어%')를 쓴다.
+raw_text(원문)와 llm_text(판독문)는 항상 별도 열로 SELECT한다. 발췌 시 별칭을 구분한다.
 lower(raw_text), lower(llm_text), lower(title)에 GIN(pg_bigm) 인덱스가 있다.
 """.strip()
 

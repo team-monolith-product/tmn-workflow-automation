@@ -65,6 +65,7 @@ class ScrumSquadConfig:
     squad: Squad
     channel_id: str
     pr_warning: bool = True
+    excluded_members: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -205,6 +206,7 @@ def _parse_config(raw: dict) -> AppConfig:
                 squad=squad_by_handle[handle],
                 channel_id=ss_raw["channel_id"],
                 pr_warning=ss_raw.get("pr_warning", True),
+                excluded_members=ss_raw.get("excluded_members", []),
             )
         )
     personal_scrums = [

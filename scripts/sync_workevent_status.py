@@ -18,7 +18,7 @@ from slack_sdk import WebClient
 from slack_sdk.errors import SlackApiError
 
 from api.wantedspace import get_workevent
-from service.presence import AWAY, OFF, get_states_by_email
+from service.presence import AWAY, CLOCKED_IN, OFF, WORKING, get_states_by_email
 from service.slack import get_users_by_email
 
 KST = timezone(timedelta(hours=9))
@@ -27,9 +27,10 @@ UNCERTAIN_WRITES = {"internal_error", "fatal_error", "partial_profile_set_failed
 PRESENCE_STATUSES = {
     AWAY: ("자리비움 중", ":coffee:"),
     OFF: ("퇴근", ":house:"),
+    WORKING: ("근무 중", ":large_green_circle:"),
+    CLOCKED_IN: ("근무 중", ":large_green_circle:"),
 }
 PRESENCE_TEXTS = {text for text, _ in PRESENCE_STATUSES.values()}
-LEAVE_EMOJI = ":palm_tree:"
 SYNC_LOCK = Lock()
 
 
@@ -52,6 +53,7 @@ def leave_text(code: str) -> str:
 
 def active_statuses(events: list[dict], now: datetime) -> dict[str, Status]:
     today = now.date().isoformat()
+    day_start = datetime.combine(now.date(), time(), KST)
     active: dict[str, tuple[bool, int, str]] = {}
     for event in events:
         if event["status"] not in {"APPROVED", "INFORMED"} or not event.get("email"):
@@ -68,12 +70,15 @@ def active_statuses(events: list[dict], now: datetime) -> dict[str, Status]:
             continue
         if not event["wk_start_date"] <= today <= event["wk_end_date"]:
             continue
-        start = datetime.combine(
-            now.date(), time.fromisoformat(event["evt_start_time"]), KST
-        )
-        end = datetime.combine(
-            now.date(), time.fromisoformat(event["evt_end_time"]), KST
-        )
+        start, end = day_start, day_start + timedelta(days=1)
+        if leave and code.endswith(("_AM", "_PM", "_TIME")):
+            start = datetime.combine(
+                now.date(), time.fromisoformat(event["evt_start_time"]), KST
+            )
+        if leave and code.endswith(("_AM", "_TIME")):
+            end = datetime.combine(
+                now.date(), time.fromisoformat(event["evt_end_time"]), KST
+            )
         if not start <= now < end:
             continue
         email = event["email"].strip().casefold()
@@ -83,7 +88,7 @@ def active_statuses(events: list[dict], now: datetime) -> dict[str, Status]:
     return {
         email: Status(
             status_text=text,
-            status_emoji=LEAVE_EMOJI if leave else ":briefcase:",
+            status_emoji=":palm_tree:" if leave else ":briefcase:",
             status_expiration=expiration,
         )
         for email, (leave, expiration, text) in active.items()
@@ -92,11 +97,9 @@ def active_statuses(events: list[dict], now: datetime) -> dict[str, Status]:
 
 def add_presence(active: dict[str, Status], states: dict[str, str]) -> None:
     for email, state in states.items():
-        if email in active and active[email]["status_emoji"] == LEAVE_EMOJI:
-            continue
         text, emoji = PRESENCE_STATUSES[state]
-        active[email] = Status(
-            status_text=text, status_emoji=emoji, status_expiration=0
+        active.setdefault(
+            email, Status(status_text=text, status_emoji=emoji, status_expiration=0)
         )
 
 
@@ -207,7 +210,7 @@ def sync_statuses(
         owned = json.loads(saved) if saved else []
         if (
             presence_error
-            and desired["status_emoji"] != LEAVE_EMOJI
+            and desired == EMPTY
             and any(status["status_text"] in PRESENCE_TEXTS for status in owned)
         ):
             continue
@@ -224,7 +227,7 @@ def sync_statuses(
             counts[result] += 1
     counts["unmatched"] = len(active)
     if presence_error:
-        raise RuntimeError(f"자리비움·퇴근 조회 실패 ({presence_error}) {dict(counts)}")
+        raise RuntimeError(f"근무 상태 조회 실패 ({presence_error}) {dict(counts)}")
     return counts
 
 
