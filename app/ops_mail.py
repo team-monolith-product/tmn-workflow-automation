@@ -286,7 +286,6 @@ async def _send_one(
     draft: Draft,
     recipient: str,
     attachments: list[mime.Attachment],
-    channel: str,
     user: str,
 ) -> None:
     """한 사람에게 보내고 남깁니다. 단계마다 무엇이 확실한지가 달라 따로 잡습니다.
@@ -314,7 +313,7 @@ async def _send_one(
             f"{who} 는 발송 여부를 모릅니다 — 받는 쪽에 확인하세요."
             f" ({type(error).__name__})"
         ) from error
-    print(f"OPS MAIL SENT {channel} {user} {recipient} {ses_id}")
+    print(f"OPS MAIL SENT {draft.mailbox.address} {user} {recipient} {ses_id}")
 
     # 나가자마자 남긴다. 다 보낸 뒤에 몰아서 남기면, 그 사이에 멈췄을 때 나간 메일의
     # 기록이 빠진다.
@@ -474,7 +473,7 @@ def register_ops_mail_handlers(app, revise=None):
             # 무엇이 실패하든 나머지는 보내지 않는다. 같은 원인으로 줄줄이 실패하거나
             # 같은 상태를 늘린다. 카드에는 어디서 멈췄는지 남긴다.
             try:
-                await _send_one(draft, recipient, attachments, channel, user)
+                await _send_one(draft, recipient, attachments, user)
             except _Stopped as stopped:
                 await _stop(client, channel, ts, draft, sent, stopped.problem)
                 raise stopped.__cause__ from None

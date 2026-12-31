@@ -380,9 +380,7 @@ def test_어느_주소의_prefix_도_아닌_원본은_자리를_잡지_않고_�
     FakeSlack.last = None
     fake_db(monkeypatch, inbound, thread=None)
     claimed = []
-    monkeypatch.setattr(
-        inbound.store, "claim", lambda key, ses_id: claimed.append(key) or 1
-    )
+    monkeypatch.setattr(inbound.store, "claim", lambda key: claimed.append(key) or 1)
 
     # When : 메일 주소의 prefix 가 아닌 곳의 원본을 처리하면
     with pytest.raises(ValueError, match="other/abc"):
