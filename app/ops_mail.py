@@ -360,10 +360,11 @@ async def _record(
             from_address=draft.mailbox.address,
             to_addresses=[recipient],
             subject=draft.subject,
-            body_text=draft.mailbox.recorded_body(draft.body),
+            body_text=draft.body,
             references_ids=draft.references_ids,
             channel_id=draft.mailbox.channel,
             sent_by=user,
+            private=draft.mailbox.private,
         ),
     )
 

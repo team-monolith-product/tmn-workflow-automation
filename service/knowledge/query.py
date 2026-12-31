@@ -38,7 +38,7 @@ SCHEMA_GUIDE = """
   우리 메일 주소가 주고받은 메일 한 통당 한 행. 주소마다 채널이 하나라
   channel_id가 주소를 가린다. 보낸 메일은 from_address에도 우리 주소가 있어,
   어느 channel_id가 어느 주소인지는 direction = 'out' 행의 from_address로 안다.
-  본문을 남기지 않는 주소(비공개 채널)의 메일은 body_text가 빈 문자열이다.
+  비공개 채널 주소의 메일과 스레드는 이 질의에서 보이지 않는다.
   direction은 in(받음)·out(보냄). counterpart는 상대방 주소(소문자).
   sent_by는 보낸 메일의 [보내기]를 누른 슬랙 사용자 ID. auto_reply는 부재중 등 자동응답.
   메일 시각은 COALESCE(received_at, created_at). channel_id는 메일을 올린 슬랙 채널 ID.

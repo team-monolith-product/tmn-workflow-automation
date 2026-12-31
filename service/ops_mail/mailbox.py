@@ -18,18 +18,16 @@ class Mailbox:
         name: 받는 사람에게 보이는 보내는 사람 이름
         prefix: SES 수신 규칙이 원본을 넣는 S3 prefix
         channel_env: 메일을 올리고 답장하는 슬랙 채널 ID 가 든 환경 변수
-        keeps_body: 메일 본문을 지식베이스(ops_mail_message)에 남기는지.
-            지식베이스 질의 도구는 사내 계정이면 누구나 쓰고 채널 멤버십을 보지
-            않으므로, 비공개 채널 주소의 본문을 남기면 채널 밖 사람도 읽게 됩니다.
-            본문만 비우고 다른 열은 어느 주소든 남깁니다. 답장을 잇는 데 다시 읽는
-            열이 섞여 있어서입니다.
+        private: 비공개 채널 주소인지. 이 주소의 메일과 스레드 기록은 지식베이스
+            질의에서 보이지 않습니다(011_ops_mail_s3_key.sql). 질의 도구는 사내
+            계정이면 누구나 쓰고 채널 멤버십을 보지 않습니다.
     """
 
     address: str
     name: str
     prefix: str
     channel_env: str
-    keeps_body: bool
+    private: bool
 
     @property
     def from_header(self) -> str:
@@ -39,9 +37,6 @@ class Mailbox:
     def channel(self) -> str:
         return os.environ[self.channel_env]
 
-    def recorded_body(self, body: str) -> str:
-        return body if self.keeps_body else ""
-
 
 MAILBOXES = (
     Mailbox(
@@ -49,14 +44,14 @@ MAILBOXES = (
         name="팀모노리스",
         prefix="ops/",
         channel_env="OPS_MAIL_SLACK_CHANNEL_ID",
-        keeps_body=True,
+        private=False,
     ),
     Mailbox(
         address="easys@team-mono.com",
         name="이지스",
         prefix="easys/",
         channel_env="EASYS_MAIL_SLACK_CHANNEL_ID",
-        keeps_body=False,
+        private=True,
     ),
 )
 

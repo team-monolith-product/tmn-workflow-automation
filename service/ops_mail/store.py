@@ -40,6 +40,8 @@ class OpsMailRow:
     auto_reply: bool = False
     # 받은 메일을 우리가 받은 시각(맨 위 Received). 없거나 깨졌으면 None.
     received_at: datetime | None = None
+    # 비공개 채널 주소의 메일. 지식베이스 질의에서 보이지 않는다.
+    private: bool = False
 
 
 @dataclass(frozen=True)
@@ -75,14 +77,23 @@ COLUMNS = tuple(field.name for field in fields(OpsMailRow))
 MAX_ATTEMPTS = 3
 LEASE = timedelta(minutes=15)
 
-# TODO: 011 적용 뒤 ON CONFLICT ON CONSTRAINT ops_mail_message_channel_ses_message_id_key
-# 로 좁힌다. 011 앞 스키마에는 그 제약이 없어 target 을 적을 수 없다. target 이
-# 없으면 다른 unique 제약 위반도 조용히 넘어간다.
-INSERT = f"""
-INSERT INTO ops_mail_message ({", ".join(COLUMNS)})
-VALUES ({", ".join(f"%({name})s" for name in COLUMNS)})
+
+def _insert(columns: tuple[str, ...]) -> str:
+    # TODO: 011 적용 뒤 ON CONFLICT ON CONSTRAINT ops_mail_message_channel_ses_message_id_key
+    # 로 좁힌다. 011 앞 스키마에는 그 제약이 없어 target 을 적을 수 없다. target 이
+    # 없으면 다른 unique 제약 위반도 조용히 넘어간다.
+    return f"""
+INSERT INTO ops_mail_message ({", ".join(columns)})
+VALUES ({", ".join(f"%({name})s" for name in columns)})
 ON CONFLICT DO NOTHING
 """
+
+
+# TODO: 011 적용 뒤 INSERT_PUBLIC, CLAIM_THREAD_PUBLIC 을 지우고 늘 private 를 넣는다.
+# private 열은 011 뒤에만 있고, 비공개 주소의 메일은 그 수신 규칙(ped-terraform)이
+# 011 뒤에 반영되어 011 앞에는 들어오지 않는다.
+INSERT = _insert(COLUMNS)
+INSERT_PUBLIC = _insert(tuple(name for name in COLUMNS if name != "private"))
 
 # 끝나지도, 포기를 알리지도 않은 원본. 포기를 알린 뒤에 올리면 "포기" 알림과
 # 메일이 엇갈린다. 아래 쿼리들은 표 별칭 i 로 이 조건을 함께 쓴다 -- 쿼리마다 따로
@@ -131,6 +142,11 @@ SELECT thread_ts FROM ops_mail_thread WHERE channel_id = %s AND counterpart = %s
 
 # 먼저 연 쪽이 이긴다. 진 쪽은 이긴 스레드를 받아 쓴다.
 CLAIM_THREAD = """
+INSERT INTO ops_mail_thread (channel_id, counterpart, thread_ts, private)
+VALUES (%s, %s, %s, true)
+ON CONFLICT (channel_id, counterpart) DO NOTHING
+"""
+CLAIM_THREAD_PUBLIC = """
 INSERT INTO ops_mail_thread (channel_id, counterpart, thread_ts)
 VALUES (%s, %s, %s)
 ON CONFLICT (channel_id, counterpart) DO NOTHING
@@ -231,7 +247,7 @@ def finish(row: OpsMailRow, s3_key: str) -> None:
         s3_key: 원본 객체 키
     """
     with connect() as conn:
-        conn.execute(INSERT, asdict(row))
+        conn.execute(INSERT if row.private else INSERT_PUBLIC, asdict(row))
         conn.execute(FINISH, (s3_key,))
 
 
@@ -250,19 +266,25 @@ def find_thread(channel_id: str, counterpart: str) -> str | None:
     return rows[0]["thread_ts"] if rows else None
 
 
-def claim_thread(channel_id: str, counterpart: str, thread_ts: str) -> str:
+def claim_thread(
+    channel_id: str, counterpart: str, thread_ts: str, private: bool
+) -> str:
     """새로 연 스레드를 상대방 스레드로 등록합니다.
 
     Args:
         channel_id: 메일 채널 ID
         counterpart: 상대방 주소 (소문자)
         thread_ts: 새로 연 스레드 ts
+        private: 비공개 채널 주소의 스레드
 
     Returns:
         str: 상대방 스레드 ts. 다른 쪽이 먼저 열었으면 그 스레드입니다.
     """
     with connect() as conn:
-        conn.execute(CLAIM_THREAD, (channel_id, counterpart, thread_ts))
+        conn.execute(
+            CLAIM_THREAD if private else CLAIM_THREAD_PUBLIC,
+            (channel_id, counterpart, thread_ts),
+        )
         rows = fetch_all(conn, FIND_THREAD, (channel_id, counterpart))
     return rows[0]["thread_ts"]
 
@@ -314,4 +336,4 @@ def insert(row: OpsMailRow) -> None:
         row: 남길 행
     """
     with connect() as conn:
-        conn.execute(INSERT, asdict(row))
+        conn.execute(INSERT if row.private else INSERT_PUBLIC, asdict(row))
