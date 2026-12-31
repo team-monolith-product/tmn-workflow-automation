@@ -24,6 +24,7 @@ from service.config import (
     load_config,
 )
 from service.notion_transport import get_notion_client
+from service.scrum import get_scrum_members
 from service.slack import find_thread_ts_by_text, get_email_to_user_id
 
 # 환경 변수 로드
@@ -96,7 +97,9 @@ def reply_team_scrum_tasks(
         dry_run: True면 Slack에 메시지를 보내지 않고 콘솔에만 출력
     """
     # 팀 멤버의 진행 중인 태스크 조회
-    team_members = get_team_members(slack_client, squad.squad.slack_usergroup_id)
+    team_members = get_scrum_members(slack_client, squad)
+    if not team_members:
+        return
     team_emails = [
         email for email, user_id in email_to_user_id.items() if user_id in team_members
     ]
@@ -160,25 +163,6 @@ def reply_team_scrum_tasks(
             thread_ts=thread_ts,
             text=msg,
         )
-
-
-def get_team_members(slack_client: WebClient, slack_usergroup_id: str) -> list[str]:
-    """
-    Slack 사용자 그룹 ID로 팀 멤버의 Slack User ID 목록 조회
-
-    Args:
-        slack_client: Slack WebClient
-        slack_usergroup_id: Slack 사용자 그룹 ID
-
-    Returns:
-        list[str]: Slack User ID 목록
-    """
-    try:
-        response = slack_client.usergroups_users_list(usergroup=slack_usergroup_id)
-        return response.get("users", [])
-    except Exception as e:
-        print(f"Error fetching team members for {slack_usergroup_id}: {e}")
-        return []
 
 
 def get_in_progress_tasks(

@@ -11,10 +11,12 @@ import os
 import time
 from collections import defaultdict
 
+import sentry_sdk
 from dotenv import load_dotenv
 from slack_sdk import WebClient
 
 from service.config import load_config
+from service.scrum import get_scrum_mention
 
 # 환경 변수 로드
 load_dotenv()
@@ -31,10 +33,16 @@ def main():
     # config에서 팀별 멘션 구성 (display_name -> mention, channel_id)
     team_entries = {}
     for squad in scrum.squads:
-        if squad.squad.slack_usergroup_id is None:
+        try:
+            mention = get_scrum_mention(slack_client, squad)
+        except Exception as e:
+            sentry_sdk.capture_exception(e)
+            print(f"Error fetching scrum members for {squad.squad.display_name}: {e}")
+            continue
+        if not mention:
             continue
         team_entries[squad.squad.display_name] = {
-            "mention": f"<!subteam^{squad.squad.slack_usergroup_id}>",
+            "mention": mention,
             "channel_id": squad.channel_id,
         }
     for personal in scrum.personal_scrums:
