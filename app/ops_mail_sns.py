@@ -4,8 +4,6 @@
     외부 → ops@team-mono.com → (구글 라우팅) → ops@in.team-mono.com
     → SES 수신 규칙 → S3 원본 저장 + SNS 알림 → 여기
 
-주소마다 수신 규칙과 S3 prefix 가 따로이고, SNS 토픽은 하나를 함께 씁니다.
-
 SES 는 임의 URL 로 요청을 보내지 못해서 SNS 의 HTTPS 구독으로 받습니다.
 구독을 만들면 SubscriptionConfirmation 이 한 번 오고, SubscribeURL 을 열어야
 구독이 살아납니다.

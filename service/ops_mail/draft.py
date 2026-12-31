@@ -50,7 +50,7 @@ class Draft:
     """[보내기] 를 기다리는 메일.
 
     Attributes:
-        mailbox: 보내는 주소. 초안을 부른 메일 채널의 주소입니다
+        mailbox: 보내는 주소
         recipients: 받는 사람. 한 명씩 따로 보냅니다
         subject: 제목
         body: 본문

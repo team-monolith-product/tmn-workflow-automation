@@ -2,8 +2,7 @@
 메일 주소마다 받은 메일을 올리고 답장하는 슬랙 채널을 둡니다.
 
 주소마다 SES 수신 규칙이 같은 버킷의 다른 prefix 에 원본을 넣고, 같은 SNS 토픽으로
-알립니다(ped-terraform 의 ops_mail_boxes). 받은 메일이 어느 주소 것인지는 객체 키의
-prefix 로 가리고, 보낼 메일이 어느 주소 이름으로 나가는지는 초안을 올린 채널로 가립니다.
+알립니다(ped-terraform 의 ops_mail_boxes).
 """
 
 import os
@@ -21,8 +20,8 @@ class Mailbox:
         channel_env: 메일을 올리고 답장하는 슬랙 채널 ID 가 든 환경 변수
         keeps_body: 메일 본문을 지식베이스(ops_mail_message)에 남기는지.
             지식베이스 질의 도구는 사내 계정이면 누구나 쓰고 채널 멤버십을 보지
-            않으므로, 비공개 채널 주소의 본문을 남기면 채널 밖 사람도 읽게 된다.
-            제목과 상대 주소는 답장 스레드를 잇는 데 쓰여 어느 주소든 남는다.
+            않으므로, 비공개 채널 주소의 본문을 남기면 채널 밖 사람도 읽게 됩니다.
+            본문 말고 다른 열은 답장을 잇는 데 쓰여 어느 주소든 남습니다.
     """
 
     address: str
@@ -40,7 +39,6 @@ class Mailbox:
         return os.environ[self.channel_env]
 
     def recorded_body(self, body: str) -> str:
-        """지식베이스에 남길 본문. 남기지 않는 주소면 빈 문자열."""
         return body if self.keeps_body else ""
 
 
