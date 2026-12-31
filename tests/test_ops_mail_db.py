@@ -42,7 +42,11 @@ def database(monkeypatch):
             )
             migrations = Path(__file__).resolve().parents[1] / "migrations/knowledge"
             with connect() as conn:
-                for name in ("007_ops_mail.sql", "011_ops_mail_s3_key.sql"):
+                for name in (
+                    "007_ops_mail.sql",
+                    "011_ops_mail_s3_key.sql",
+                    "012_ops_mail_private.sql",
+                ):
                     conn.execute((migrations / name).read_text())
             for grant in (
                 "GRANT USAGE ON SCHEMA {} TO {}",
@@ -87,6 +91,7 @@ def _row(ses_message_id: str, **overrides) -> store.OpsMailRow:
         "references_ids": [],
         "channel_id": CHANNEL,
         "sent_by": None,
+        "private": False,
     }
     return store.OpsMailRow(**{**values, **overrides})
 
@@ -217,7 +222,7 @@ def test_같은_채널에_같은_메일을_다시_남겨도_한_번만_남는다
 
 
 def test_답장은_그_상대에게서_마지막으로_받은_사람이_쓴_메일에_건다(database):
-    store.claim_thread(CHANNEL, "office@abc.kr", "ts-office", False)
+    store.claim_thread(CHANNEL, "office@abc.kr", "ts-office", private=False)
     store.insert(_row("in-1", references_ids=["<m0@abc.kr>"]))
     # 그 뒤에 채널에서 여럿에게 보낸 새 메일과, 상대의 부재중 자동응답
     store.insert(
@@ -246,7 +251,7 @@ def test_답장은_그_상대에게서_마지막으로_받은_사람이_쓴_메�
 
 
 def test_나중에_다시_처리된_옛_메일보다_실제로_최근에_온_메일에_건다(database):
-    store.claim_thread(CHANNEL, "office@abc.kr", "ts-office", False)
+    store.claim_thread(CHANNEL, "office@abc.kr", "ts-office", private=False)
     store.insert(
         _row(
             "new", subject="Re: 일정", received_at=datetime(2026, 11, 4, 9, tzinfo=UTC)
@@ -267,7 +272,7 @@ def test_나중에_다시_처리된_옛_메일보다_실제로_최근에_온_메
 
 
 def test_상대방_스레드인데_받은_메일_기록이_없으면_상대만_돌려준다(database):
-    store.claim_thread(CHANNEL, "office@abc.kr", "ts-office", False)
+    store.claim_thread(CHANNEL, "office@abc.kr", "ts-office", private=False)
 
     # When : 스레드만 있고 받은 메일 기록이 없는 스레드와, 메일 스레드가 아닌 곳을 찾으면
     target = store.reply_target(CHANNEL, "ts-office")
@@ -281,8 +286,8 @@ def test_상대방_스레드인데_받은_메일_기록이_없으면_상대만_�
 @pytest.mark.parametrize("private", [False, True])
 def test_스레드를_먼저_연_쪽이_이긴다(database, private):
     # When : 같은 상대의 스레드를 두 쪽이 차례로 등록하면
-    first = store.claim_thread(CHANNEL, "office@abc.kr", "ts-1", private)
-    second = store.claim_thread(CHANNEL, "office@abc.kr", "ts-2", private)
+    first = store.claim_thread(CHANNEL, "office@abc.kr", "ts-1", private=private)
+    second = store.claim_thread(CHANNEL, "office@abc.kr", "ts-2", private=private)
 
     # Then : 둘 다 먼저 연 스레드를 받는다
     assert first == second == "ts-1"
@@ -302,16 +307,24 @@ def test_비공개_주소의_메일과_스레드는_앱에는_보이고_지식�
     store.finish(
         _row("easys-1", channel_id=EASYS_CHANNEL, private=True), "easys/easys-1"
     )
-    store.claim_thread(CHANNEL, "office@abc.kr", "ts-ops", False)
-    store.claim_thread(EASYS_CHANNEL, "office@abc.kr", "ts-easys", True)
+    store.claim_thread(CHANNEL, "office@abc.kr", "ts-ops", private=False)
+    store.claim_thread(EASYS_CHANNEL, "office@abc.kr", "ts-easys", private=True)
 
     # When : 앱이 찾고, 지식베이스 질의 도구가 같은 표를 읽으면
     found = store.find_thread(EASYS_CHANNEL, "office@abc.kr")
     messages = _knowledge(monkeypatch, "SELECT channel_id FROM ops_mail_message")
     threads = _knowledge(monkeypatch, "SELECT channel_id FROM ops_mail_thread")
 
-    # Then : 앱은 비공개 스레드를 찾고, 질의에는 ops 행만 보인다
+    # Then : 앱은 비공개 스레드를 찾고, 비공개 메일은 본문 없이 남고, 질의에는 ops 행만 보인다
     assert found == "ts-easys"
+    with connect() as conn:
+        bodies = dict(
+            (row["channel_id"], row["body_text"])
+            for row in fetch_all(
+                conn, "SELECT channel_id, body_text FROM ops_mail_message"
+            )
+        )
+    assert bodies == {CHANNEL: "본문", EASYS_CHANNEL: ""}
     assert CHANNEL in messages
     assert EASYS_CHANNEL not in messages
     assert CHANNEL in threads
@@ -325,7 +338,9 @@ def test_지식베이스_질의는_읽기_전용_트랜잭션을_빠져나가_�
     store.insert(_row("easys-1", channel_id=EASYS_CHANNEL, private=True))
 
     # When : 질의가 트랜잭션을 끝내고 비공개 표시를 지운 뒤 다시 읽으면
-    _knowledge(monkeypatch, "COMMIT; UPDATE ops_mail_message SET private = false")
+    _knowledge(
+        monkeypatch, "SELECT 1; COMMIT; UPDATE ops_mail_message SET private = false"
+    )
     result = _knowledge(monkeypatch, "SELECT channel_id FROM ops_mail_message")
 
     # Then : 공개 행만 나오고 비공개 행은 여전히 나오지 않는다

@@ -19,10 +19,8 @@ class Mailbox:
         prefix: SES 수신 규칙이 원본을 넣는 S3 prefix
         channel_env: 메일을 올리고 답장하는 슬랙 채널 ID 가 든 환경 변수
         private: 비공개 채널 주소인지. 지식베이스 질의 도구는 사내 계정이면 누구나
-            쓰고 채널 멤버십을 보지 않아서, 이 주소의 메일과 스레드 행은 질의에서
-            가립니다(011_ops_mail_s3_key.sql). 가리는 것은 질의 도구의 읽기 전용
-            트랜잭션뿐이고 앱 프로세스 안에서 도는 코드(슬랙 봇의 execute_python)는
-            지나치므로, 본문은 DB 에 아예 남기지 않습니다.
+            쓰고 채널 멤버십을 보지 않아서, 이 주소의 기록은 질의에서 가리고 본문은
+            남기지 않습니다(store, 012_ops_mail_private.sql).
     """
 
     address: str
@@ -38,9 +36,6 @@ class Mailbox:
     @property
     def channel(self) -> str:
         return os.environ[self.channel_env]
-
-    def recorded_body(self, body: str) -> str:
-        return "" if self.private else body
 
 
 MAILBOXES = (

@@ -79,7 +79,7 @@ def fake_db(
 
     claimed_private = []
 
-    def claim_thread(channel, counterpart, ts, private):
+    def claim_thread(channel, counterpart, ts, *, private):
         claimed.append((counterpart, ts))
         claimed_private.append((channel, private))
         return claimed_by or ts

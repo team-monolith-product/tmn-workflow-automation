@@ -10,7 +10,12 @@ ops_mail_inbox 에 객체 키로 따로 둡니다. 한 메일의 envelope 에 �
 보낸 메일은 스레드를 열 때 첫 메시지에 보여줍니다.
 
 함수마다 커넥션을 열고 닫습니다. psycopg 는 동기라 이벤트 루프에서는
-asyncio.to_thread 로 부릅니다.
+asyncio.to_thread 로 부릅니다. 읽기 쓰기 트랜잭션으로 엽니다 -- 읽기 전용으로 열면
+비공개 주소의 행이 보이지 않습니다(012_ops_mail_private.sql).
+
+비공개 주소의 행은 지식베이스 질의 도구에서 가리고, 본문은 남기지 않습니다. 행
+보안은 질의 도구의 읽기 전용 트랜잭션에만 걸리고, 앱 프로세스 안에서 도는 코드(슬랙
+봇의 execute_python)는 읽기 쓰기로 붙어 지나치기 때문입니다.
 """
 
 from dataclasses import asdict, dataclass, fields
@@ -36,12 +41,12 @@ class OpsMailRow:
     references_ids: list[str]
     channel_id: str
     sent_by: str | None
+    # 비공개 채널 주소의 메일. 기본값을 두지 않는다 -- 빠뜨리면 공개로 남는다.
+    private: bool
     # 부재중 같은 자동응답. 답장할 메일을 고를 때 건너뛴다.
     auto_reply: bool = False
     # 받은 메일을 우리가 받은 시각(맨 위 Received). 없거나 깨졌으면 None.
     received_at: datetime | None = None
-    # 비공개 채널 주소의 메일. 지식베이스 질의에서 보이지 않는다.
-    private: bool = False
 
 
 @dataclass(frozen=True)
@@ -89,16 +94,19 @@ ON CONFLICT DO NOTHING
 """
 
 
-# TODO: 011 적용 뒤 INSERT_PUBLIC, CLAIM_THREAD_PUBLIC 을 지우고 늘 private 를 넣는다.
-# private 열은 011 뒤에만 있다. 비공개 주소로 받는 수신 규칙과 그 주소로 보내는
-# 권한(ses:FromAddress)이 모두 ped-terraform 에서 011 뒤에 반영되어, 011 앞에는
+# TODO: 012 적용 뒤 INSERT_PUBLIC, CLAIM_THREAD_PUBLIC 을 지우고 늘 private 를 넣는다.
+# private 열은 012 뒤에만 있다. 비공개 주소로 받는 수신 규칙과 그 주소로 보내는
+# 권한(ses:FromAddress)이 모두 ped-terraform 에서 012 뒤에 반영되어, 012 앞에는
 # 비공개 행이 생기지 않는다.
 INSERT = _insert(COLUMNS)
 INSERT_PUBLIC = _insert(tuple(name for name in COLUMNS if name != "private"))
 
 
 def _insert_row(conn: Any, row: OpsMailRow) -> None:
-    conn.execute(INSERT if row.private else INSERT_PUBLIC, asdict(row))
+    if row.private:
+        conn.execute(INSERT, asdict(row) | {"body_text": ""})
+    else:
+        conn.execute(INSERT_PUBLIC, asdict(row))
 
 
 # 끝나지도, 포기를 알리지도 않은 원본. 포기를 알린 뒤에 올리면 "포기" 알림과
@@ -149,7 +157,7 @@ SELECT thread_ts FROM ops_mail_thread WHERE channel_id = %s AND counterpart = %s
 # 먼저 연 쪽이 이긴다. 진 쪽은 이긴 스레드를 받아 쓴다.
 CLAIM_THREAD = """
 INSERT INTO ops_mail_thread (channel_id, counterpart, thread_ts, private)
-VALUES (%s, %s, %s, true)
+VALUES (%s, %s, %s, %s)
 ON CONFLICT (channel_id, counterpart) DO NOTHING
 """
 CLAIM_THREAD_PUBLIC = """
@@ -273,7 +281,7 @@ def find_thread(channel_id: str, counterpart: str) -> str | None:
 
 
 def claim_thread(
-    channel_id: str, counterpart: str, thread_ts: str, private: bool
+    channel_id: str, counterpart: str, thread_ts: str, *, private: bool
 ) -> str:
     """새로 연 스레드를 상대방 스레드로 등록합니다.
 
@@ -287,10 +295,10 @@ def claim_thread(
         str: 상대방 스레드 ts. 다른 쪽이 먼저 열었으면 그 스레드입니다.
     """
     with connect() as conn:
-        conn.execute(
-            CLAIM_THREAD if private else CLAIM_THREAD_PUBLIC,
-            (channel_id, counterpart, thread_ts),
-        )
+        if private:
+            conn.execute(CLAIM_THREAD, (channel_id, counterpart, thread_ts, True))
+        else:
+            conn.execute(CLAIM_THREAD_PUBLIC, (channel_id, counterpart, thread_ts))
         rows = fetch_all(conn, FIND_THREAD, (channel_id, counterpart))
     return rows[0]["thread_ts"]
 
